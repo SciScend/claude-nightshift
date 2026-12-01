@@ -32,6 +32,7 @@ __all__ = [
     "USAGE_ENDPOINT",
     "fetch_usage",
     "rate_limited_retry_after",
+    "usage_unreachable",
     "fetch_usage_native",
     "fetch_usage_cclimits",
     "parse_7day_usage",
@@ -49,6 +50,11 @@ RATE_LIMITED_MARKERS = ("429", "Rate limit", "Too Many Requests")
 # endpoint asked to wait (Retry-After), or 0 when it did not say. None after a
 # lookup that succeeded or failed for another reason.
 _rate_limited_retry_after = None
+
+# Set by fetch_usage when its last lookup failed because the endpoint could not
+# be reached (no DNS, no route, a timeout, HTTP 5xx): a passing network
+# problem, not a sign that the budget is spent.
+_usage_unreachable = False
 
 
 class Usage:
@@ -231,12 +237,15 @@ def fetch_usage(attempts=3):
 
     Returns Usage, or None if every source failed.
     """
-    global _rate_limited_retry_after
+    global _rate_limited_retry_after, _usage_unreachable
     _rate_limited_retry_after = None
+    _usage_unreachable = False
     last_error = None
     retry_after = None
+    unreachable = False
     for attempt in range(1, attempts + 1):
         retry_after = None
+        unreachable = False
         try:
             usage = fetch_usage_native()
             if usage:
@@ -251,6 +260,10 @@ def fetch_usage(attempts=3):
                 if interruptible_sleep(60):
                     return None
                 continue
+            unreachable = e.code >= 500
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+            last_error = f"usage endpoint error: {e}"
+            unreachable = True
         except Exception as e:  # noqa: BLE001 - any failure falls through to cclimits
             last_error = f"usage endpoint error: {e}"
 
@@ -271,6 +284,7 @@ def fetch_usage(attempts=3):
 
     logger.warning(f"[usage] could not determine usage: {last_error}")
     _rate_limited_retry_after = retry_after
+    _usage_unreachable = unreachable
     return None
 
 
@@ -279,6 +293,12 @@ def rate_limited_retry_after():
     it (HTTP 429)? Then the seconds it asked to wait (``Retry-After``), or 0
     when it did not say; None otherwise."""
     return _rate_limited_retry_after
+
+
+def usage_unreachable() -> bool:
+    """Did the last :func:`fetch_usage` fail because the usage endpoint could
+    not be reached (network down, DNS, timeout, HTTP 5xx)?"""
+    return _usage_unreachable
 
 
 def _retry_after_seconds(headers) -> float:

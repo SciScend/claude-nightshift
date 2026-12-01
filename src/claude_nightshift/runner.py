@@ -16,7 +16,7 @@ from claude_nightshift.status import (
     status_instruction,
 )
 from claude_nightshift.timeutil import fmt_epoch
-from claude_nightshift.usage import fetch_usage, rate_limited_retry_after
+from claude_nightshift.usage import fetch_usage, rate_limited_retry_after, usage_unreachable
 
 __all__ = [
     "Outcome",
@@ -309,16 +309,21 @@ def run(
             window_start_usage = usage
             rate_limit_waited, rate_limit_waits = 0.0, 0
         if not allowed and usage is None:
-            # A rate-limited endpoint is busy, not broken: wait and ask again.
+            # A rate-limited endpoint is busy, and an unreachable one is a
+            # passing network problem; neither is broken: wait and ask again.
             retry_after = rate_limited_retry_after()
+            why = "is rate limited (HTTP 429)"
+            if retry_after is None and usage_unreachable():
+                retry_after = 0
+                why = "could not be reached (network)"
             wait = (None if retry_after is None else
                     rate_limit_wait(rate_limit_waited, rate_limit_waits, retry_after))
             if wait is not None:
                 rate_limit_waited += wait
                 rate_limit_waits += 1
                 logger.warning(
-                    f"Weekly usage could not be read: the usage endpoint is rate "
-                    f"limited (HTTP 429). Asking again in ~{wait / 60:.0f} minutes "
+                    f"Weekly usage could not be read: the usage endpoint {why}. "
+                    f"Asking again in ~{wait / 60:.0f} minutes "
                     f"(wait {rate_limit_waits}, gives up after "
                     f"{RATE_LIMIT_PATIENCE / 60:.0f} minutes)."
                 )
@@ -329,7 +334,7 @@ def run(
                 continue
             if retry_after is not None:
                 logger.warning(
-                    f"The usage endpoint stayed rate limited for "
+                    f"The usage endpoint stayed unavailable for "
                     f"{RATE_LIMIT_PATIENCE / 60:.0f} minutes"
                 )
         if not allowed and budget.stop_kind == "wait_week":

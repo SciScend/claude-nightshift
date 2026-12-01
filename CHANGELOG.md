@@ -32,6 +32,15 @@
   5, 10, 15, 15 ... minutes (or what `Retry-After` asks) and asks again, for
   up to an hour, before it exits `5`. A 429 at a 5-hour reset used to stop an
   overnight run after three minutes.
+- The same wait now covers a usage endpoint that cannot be reached (no DNS,
+  no route, a timeout, HTTP 5xx). A short network outage at the gate used to
+  stop the run with exit `5`.
+- A session that hits the usage limit is a limit, even when it then ends with
+  a "success" result (background agents reporting back after the limit).
+  nightshift now remembers a rejected `rate_limit_event` or Claude Code's own
+  limit notice ("You've hit your 5-hour limit") for the whole session; before,
+  only the last result counted and the run ended as completed with the task
+  unfinished.
 
 ## 1.0.0 - unreleased
 

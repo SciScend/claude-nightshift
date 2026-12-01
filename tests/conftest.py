@@ -12,6 +12,7 @@ def isolated_state(tmp_path, monkeypatch):
     monkeypatch.setenv(STATE_PATH_ENV, str(path))
     monkeypatch.setenv(LEDGER_PATH_ENV, str(tmp_path / "nightshift-ledger.json"))
     monkeypatch.setattr(usage, "_rate_limited_retry_after", None)
+    monkeypatch.setattr(usage, "_usage_unreachable", False)
     control.reset()
     status.set_status_file(None)
     yield path

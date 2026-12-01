@@ -78,6 +78,30 @@ def test_other_failures_are_not_rate_limits(monkeypatch, no_sleep):
     assert usage_mod.rate_limited_retry_after() is None
 
 
+def test_a_500_means_the_endpoint_is_unreachable(monkeypatch, no_sleep):
+    error = http_error(503)
+    failing_native(monkeypatch, error)
+    try:
+        assert usage_mod.fetch_usage(attempts=1) is None
+    finally:
+        error.close()
+    assert usage_mod.usage_unreachable()
+
+
+def test_no_dns_means_the_endpoint_is_unreachable(monkeypatch, no_sleep):
+    # 2026-11-27: "<urlopen error [Errno -2] Name or service not known>"
+    failing_native(monkeypatch, urllib.error.URLError("[Errno -2] Name or service not known"))
+    assert usage_mod.fetch_usage(attempts=2) is None
+    assert usage_mod.usage_unreachable()
+    assert usage_mod.rate_limited_retry_after() is None
+
+
+def test_missing_credentials_are_not_a_network_problem(monkeypatch, no_sleep):
+    failing_native(monkeypatch, FileNotFoundError("no credentials"))
+    assert usage_mod.fetch_usage(attempts=1) is None
+    assert not usage_mod.usage_unreachable()
+
+
 def test_a_reading_clears_the_rate_limit(monkeypatch, no_sleep):
     monkeypatch.setattr(usage_mod, "_rate_limited_retry_after", 0)
     monkeypatch.setattr(usage_mod, "fetch_usage_native",
@@ -130,9 +154,10 @@ class Gate:
     """Feeds run() gate readings; None stands for a lookup that failed, with
     ``limited`` telling whether it failed on a 429."""
 
-    def __init__(self, monkeypatch, readings, limited=True):
+    def __init__(self, monkeypatch, readings, limited=True, unreachable=False):
         self.readings = iter(readings)
         self.limited = limited
+        self.unreachable = unreachable
         self.last = None
         self.sleeps = []
         monkeypatch.setattr(control, "interruptible_sleep",
@@ -140,6 +165,8 @@ class Gate:
         monkeypatch.setattr(runner, "fetch_usage", self.fetch)
         monkeypatch.setattr(runner, "rate_limited_retry_after",
                             lambda: 0 if self.last is None and self.limited else None)
+        monkeypatch.setattr(runner, "usage_unreachable",
+                            lambda: self.last is None and self.unreachable)
         monkeypatch.setattr(runner, "run_session",
                             lambda cmd, structured=True, ledger=None: success_session())
 
@@ -171,3 +198,18 @@ def test_an_unreadable_usage_that_is_not_a_rate_limit_still_stops(monkeypatch):
     outcome = run(["claude", "-p", "do the thing"], Budget(100.0))
     assert outcome == Outcome.USAGE_UNKNOWN
     assert gate.sleeps == []
+
+
+def test_regression_a_network_outage_is_waited_out(monkeypatch):
+    # 2026-11-27: no DNS at the gate stopped the run with exit 5.
+    gate = Gate(monkeypatch, [None, reading()], limited=False, unreachable=True)
+    outcome = run(["claude", "-p", "do the thing"], Budget(100.0))
+    assert outcome == Outcome.COMPLETED
+    assert gate.sleeps == [RATE_LIMIT_STEP]
+
+
+def test_a_long_network_outage_still_ends_with_exit_5(monkeypatch):
+    gate = Gate(monkeypatch, [None] * 50, limited=False, unreachable=True)
+    outcome = run(["claude", "-p", "do the thing"], Budget(100.0))
+    assert outcome == Outcome.USAGE_UNKNOWN
+    assert sum(gate.sleeps) == RATE_LIMIT_PATIENCE
