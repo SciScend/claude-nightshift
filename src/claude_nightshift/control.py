@@ -21,6 +21,7 @@ __all__ = [
     "stop_reason",
     "stop_kind",
     "reset",
+    "clear_stop",
     "interruptible_sleep",
     "terminate_process",
 ]
@@ -64,6 +65,16 @@ def stop_reason() -> str:
 def stop_kind() -> str:
     with _lock:
         return _stop_kind
+
+
+def clear_stop() -> None:
+    """Forget a stop that the run handled itself (``window_limit``: it waits
+    for the 5-hour reset and goes on)."""
+    global _stop_flag, _stop_reason, _stop_kind
+    with _lock:
+        _stop_flag = False
+        _stop_reason = ""
+        _stop_kind = ""
 
 
 def reset() -> None:

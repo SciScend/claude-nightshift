@@ -17,6 +17,7 @@ from claude_nightshift.budget import (
     spend_arg,
     threshold_arg,
     week_of_arg,
+    window_threshold_arg,
 )
 from claude_nightshift.ledger import Ledger, read_runs
 from claude_nightshift.logsetup import get_logger, setup_logging
@@ -57,6 +58,7 @@ EPILOG = """Examples:
   claude-nightshift --run-id b --spend auto --spend-share 2 "one of two runs"
   claude-nightshift --week-of now "stop at the weekly reset"
   claude-nightshift -t 95 --reserve 50 --run-id t-1 --task-key t --task-budget 15 "a task"
+  claude-nightshift --window-threshold 50 "leave half of each 5-hour window for me"
   claude-nightshift -t 100 --week-of now --next-threshold 50 "this week, then half of the next"
   claude-nightshift --resume
   claude-nightshift --usage-json
@@ -172,8 +174,15 @@ def build_parser() -> argparse.ArgumentParser:
                              "of the --reserve that was released and not used yet")
     parser.add_argument("--limits-file", type=str, default=None, metavar="FILE",
                         help="JSON file with any of threshold, reserve, task_budget, "
-                             "use_leftover; read again before every session and "
+                             "use_leftover, window_threshold; read again before every session and "
                              "during one, so the limits of a running task can change")
+    parser.add_argument("--window-threshold", type=window_threshold_arg,
+                        default=100.0, metavar="PCT",
+                        help="5-hour usage %% at which this run stops working in "
+                             "the window, also during a session, waits for the "
+                             "window's reset and goes on; the rest of the window is "
+                             "left for you. It counts all usage, yours too "
+                             "(default: 100, no limit)")
     parser.add_argument("--horizon", type=parse_duration, default=12 * 3600,
                         metavar="DURATION",
                         help="How long you are leaving nightshift unattended, e.g. 20h, "
@@ -358,6 +367,9 @@ def log_banner(args, budget, claude_cmd) -> None:
         extra = ", may use what you leave unused" if budget.use_leftover else ""
         logger.info(f"  Task budget   : {budget.task_budget:g}% of the week for "
                     f"task {key}{extra}")
+    if budget.window_limited:
+        logger.info(f"  Window limit  : work in a 5-hour window only below "
+                    f"{budget.window_threshold:g}% of it")
     if args.limits_file:
         logger.info(f"  Limits file   : {args.limits_file}")
     if args.max_windows == "auto":
@@ -467,6 +479,7 @@ def main(argv=None) -> int:
         task_budget=args.task_budget,
         use_leftover=args.use_leftover,
         limits_file=args.limits_file,
+        window_threshold=args.window_threshold,
     )
     budget.reload_limits()
 
@@ -481,8 +494,8 @@ def main(argv=None) -> int:
 
     if ledger:
         ledger.start(budget.spend_cap)
-    if ledger and (args.spend is not None or budget.task_budget is not None
-                   or args.limits_file):
+    if (ledger and (args.spend is not None or budget.task_budget is not None
+                    or args.limits_file)) or budget.window_limited:
         threading.Thread(
             target=spend_watch_thread,
             args=(budget, args.spend_interval),

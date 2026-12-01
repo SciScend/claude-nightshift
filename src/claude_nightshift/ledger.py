@@ -143,17 +143,30 @@ def _save(path, data) -> None:
     os.replace(tmp, path)
 
 
-def _attribute(data, pct, resets, now) -> None:
+def _note_five_hour(data, five, five_resets, now) -> None:
+    """Keep the 5-hour figure of a reading with the last one, for
+    ``--window-threshold`` during a session."""
+    last = data.get("last")
+    if five is None or not last:
+        return
+    last["five_hour_pct"] = five
+    last["five_hour_resets"] = five_resets
+    last["five_hour_at"] = now
+
+
+def _attribute(data, pct, resets, now, five=None, five_resets=None) -> None:
     """Split the rise in weekly usage since the last reading between the runs."""
     last = data.get("last")
     if last and pct < last["weekly_pct"] and last["weekly_pct"] - pct <= RESET_DROP:
         # Two sources disagreeing by a point; keep the higher reading.
+        _note_five_hour(data, five, five_resets, now)
         return
     reset = not last or pct < last["weekly_pct"]
     if (not reset and resets and last.get("weekly_resets")
             and abs(resets - last["weekly_resets"]) > 3600):
         reset = True
     data["last"] = {"weekly_pct": pct, "weekly_resets": resets, "at": now}
+    _note_five_hour(data, five, five_resets, now)
     if reset:
         for run in data["runs"].values():
             run["attributed_weight"] = run.get("weight", 0.0)
@@ -341,10 +354,18 @@ class Ledger:
 
     def observe(self, usage) -> float:
         """Take a usage reading into account. Returns this run's spend so far."""
-        if usage is None or usage.weekly_pct is None:
+        if usage is None:
+            return self.spent
+        five = getattr(usage, "five_hour_pct", None)
+        five_resets = getattr(usage, "five_hour_resets", None)
+        if usage.weekly_pct is None:
+            if five is not None:
+                self._safe_update(lambda data, run: _note_five_hour(
+                    data, five, five_resets, self.clock()))
             return self.spent
         self._safe_update(lambda data, run: _attribute(
-            data, usage.weekly_pct, usage.weekly_resets, self.clock()))
+            data, usage.weekly_pct, usage.weekly_resets, self.clock(),
+            five, five_resets))
         return self.spent
 
     def refresh(self) -> float:
@@ -355,7 +376,8 @@ class Ledger:
 
     def last_reading(self):
         """The last usage reading any run recorded: ``{weekly_pct,
-        weekly_resets, at}``, or None."""
+        weekly_resets, at}`` and, when it had one, ``five_hour_pct,
+        five_hour_resets, five_hour_at``; or None."""
         return _load(self.path).get("last")
 
     def last_reading_age(self):

@@ -6,7 +6,7 @@ import enum
 import time
 
 from claude_nightshift import control
-from claude_nightshift.budget import DEFAULT_MIN_WINDOW_LEFT, FIVE_HOURS
+from claude_nightshift.budget import DEFAULT_MIN_WINDOW_LEFT, FIVE_HOURS, MIN_WINDOW_SECONDS
 from claude_nightshift.logsetup import get_logger
 from claude_nightshift.session import classify, run_session
 from claude_nightshift.status import (
@@ -109,8 +109,24 @@ def watchdog_thread(threshold, interval) -> None:
     logger.info("[watchdog] Exited")
 
 
+def _window_watch(budget, reading) -> bool:
+    """Stop a running session at ``--window-threshold``; the runner then
+    waits for the 5-hour reset and resumes. True if it stopped it."""
+    if not reading:
+        return False
+    reason = budget.window_refusal(reading.get("five_hour_pct"),
+                                   reading.get("five_hour_resets"))
+    if not reason:
+        return False
+    logger.warning(f"[window] {reason} - stopping Claude until the window resets")
+    control.set_stop(reason, kind="window_limit")
+    control.terminate_process(control.get_current_process())
+    return True
+
+
 def spend_watch_thread(budget, interval) -> None:
-    """Stop a *running* session once this run's ``--spend`` budget is used.
+    """Stop a *running* session once this run's ``--spend`` budget is used,
+    or the 5-hour window reaches ``--window-threshold``.
 
     Unlike the threshold, a run's spend budget is enforced during a session:
     with several runs sharing the pool, one that ran on past its budget would
@@ -121,7 +137,15 @@ def spend_watch_thread(budget, interval) -> None:
     while not control.interruptible_sleep(interval):
         budget.reload_limits()
         if control.get_current_process() is None or (
-                budget.spend_cap is None and budget.task_budget is None):
+                budget.spend_cap is None and budget.task_budget is None
+                and not budget.window_limited):
+            continue
+        if ledger is None:
+            # --window-threshold without --run-id: no ledger to share readings.
+            usage = fetch_usage(attempts=1)
+            if usage is not None:
+                _window_watch(budget, {"five_hour_pct": usage.five_hour_pct,
+                                       "five_hour_resets": usage.five_hour_resets})
             continue
         age = ledger.last_reading_age()
         if age is None or age >= interval:
@@ -129,6 +153,8 @@ def spend_watch_thread(budget, interval) -> None:
         else:
             # Pick up what the other runs' readings attributed to this one.
             ledger.refresh()
+        if budget.window_limited and _window_watch(budget, ledger.last_reading()):
+            continue
         if budget.spend_cap is not None and ledger.spent >= budget.spend_cap:
             reason = (
                 f"this run spent {ledger.spent:.1f}% of the weekly pool, its "
@@ -202,22 +228,24 @@ def rate_limit_wait(waited, waits, retry_after):
     return min(left, max(step, retry_after or 0))
 
 
-def window_ready(usage, min_left):
+def window_ready(usage, min_left, limit=100.0):
     """Is there enough of the 5-hour window left to be worth starting a session?
 
     The weekly gate answers "is there budget this week?"; it says nothing about
     the window the next session would actually run in. Starting nine minutes
     before a reset buys a session that dies on the limit having done nothing.
+    With ``--window-threshold`` (``limit``) the window ends there for this run.
 
     Returns ``(ready, reason, reset_at)``. Anything this cannot establish reads
     as ready - the gate only ever fires on a figure it really has, so an
     unreadable 5-hour window behaves as it did before.
     """
-    if min_left <= 0 or usage is None or usage.five_hour_pct is None:
+    limit = 100.0 if limit is None else float(limit)
+    if (min_left <= 0 and limit >= 100) or usage is None or usage.five_hour_pct is None:
         return True, "", None
 
-    left = 100.0 - usage.five_hour_pct
-    if left >= min_left:
+    left = limit - usage.five_hour_pct
+    if left > 0 and left >= min_left:
         return True, "", None
 
     reset_at = usage.five_hour_resets
@@ -227,6 +255,12 @@ def window_ready(usage, min_left):
     if not reset_at or reset_at <= now or reset_at - now > FIVE_HOURS + 600:
         return True, "", None
 
+    if limit < 100:
+        return False, (
+            f"5-hour window is {usage.five_hour_pct:.0f}% spent, the window "
+            f"limit is {limit:g}% ({max(0.0, left):.0f}% left, need "
+            f"{max(min_left, 0):.0f}%)"
+        ), reset_at
     return False, (
         f"5-hour window is {usage.five_hour_pct:.0f}% spent "
         f"({left:.0f}% left, need {min_left:.0f}%)"
@@ -393,7 +427,8 @@ def run(
         logger.info(f"Gate open: {reason}")
 
         # --- the 5-hour gate: is there a window to run in? ---
-        ready, why, reset_at = window_ready(usage, min_window_left)
+        ready, why, reset_at = window_ready(usage, min_window_left,
+                                            budget.window_threshold)
         if not ready and deferrals >= MAX_WINDOW_DEFERRALS:
             logger.warning(
                 f"{why}, but {deferrals} wait(s) did not clear it - starting anyway"
@@ -442,6 +477,38 @@ def run(
         if session.usage:
             cached_usage = session.usage
             logger.info(f"[usage] {session.usage.describe()}")
+
+        if control.should_stop() and control.stop_kind() == "window_limit":
+            # --window-threshold: the rest of this window is left for the
+            # user. Wait for the reset and go on with the same session.
+            why = control.stop_reason()
+            control.clear_stop()
+            if session.duration is None or session.duration >= MIN_WINDOW_SECONDS:
+                budget.windows_used += 1
+            if budget.max_windows is not None and budget.windows_used >= budget.max_windows:
+                # No need to wait for a window this run may not use.
+                logger.warning(f"{why}; window "
+                               f"budget spent - {budget.windows_used} of "
+                               f"{budget.max_windows} five-hour window(s) used")
+                return Outcome.RUN_BUDGET
+            target = resolve_wait_target(session)
+            if _week_ends_before(budget, session.usage, target):
+                return Outcome.WEEK_ENDED
+            if target and target > time.time():
+                wait_seconds = target - time.time() + RESET_GRACE_SECONDS
+            else:
+                target = time.time() + FALLBACK_WAIT_SECONDS
+                wait_seconds = FALLBACK_WAIT_SECONDS
+            logger.warning(
+                f"5-hour window limit reached. Resuming at {fmt_epoch(target)} "
+                f"(~{wait_seconds / 60:.1f} minutes)."
+            )
+            if control.interruptible_sleep(wait_seconds):
+                logger.info(f"Stopped during wait: {control.stop_reason()}")
+                return _stopped_outcome()
+            cached_usage = None
+            retries += 1
+            continue
 
         if control.should_stop():
             logger.info(f"\n🛑 Stopped by watchdog: {control.stop_reason()}")

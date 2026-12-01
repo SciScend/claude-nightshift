@@ -50,6 +50,12 @@
   limit notice ("You've hit your 5-hour limit") for the whole session; before,
   only the last result counted and the run ended as completed with the task
   unfinished.
+- `--window-threshold PCT`: work in a 5-hour window only while its usage is
+  below PCT, so the rest of the window is left for the user. It counts all
+  usage, the user's too. At the limit nightshift waits for the window's
+  reset before a session, or stops the running session, waits and resumes
+  it; it is not an exit. Such a window counts towards `-w`. It can change
+  through `--limits-file` (`window_threshold`).
 
 ## 1.0.0 - unreleased
 

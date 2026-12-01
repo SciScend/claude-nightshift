@@ -149,6 +149,31 @@ counted against `-w` nor used as a sample of what a window costs. It does still
 spend real weekly budget, so a tight run ceiling can still stop the run — which
 is the other reason to leave this gate on.
 
+### `--window-threshold` - leave part of each window for you
+
+```bash
+claude-nightshift --window-threshold 50 "long task"
+```
+
+The run works in a 5-hour window only while the window's usage is below 50%.
+It is a ceiling on the window's whole usage, yours included, not the run's
+own share: whatever you have used, the rest of the window stays yours, and
+parallel runs keep to it together. The gate above measures what is left up
+to the limit instead of up to 100%, and during a session the figure is
+checked every `--spend-interval` seconds. At the limit nightshift stops
+Claude, waits for the window's reset and resumes the same session:
+
+```
+5-hour window limit reached. Resuming at 2026-09-04 15:40:00 (~92.0 minutes).
+```
+
+This is not an exit. Such a window counts towards `-w` (when that uses up
+`-w`, the run exits `4` at once rather than wait for a reset it may not
+use), but it is not a sample of what a full window costs. The figure comes
+in whole percent and is checked every two minutes, so a run can go a few
+percent past the limit. `--limits-file` can change the limit
+(`window_threshold`) while the run goes on.
+
 ### Two things worth knowing about `auto`
 
 **It never quite empties the pool.** Each run takes a *share* of what remains,
@@ -219,6 +244,7 @@ enforced — always the *lower* of your threshold and the auto allowance.
 | `the usage endpoint is rate limited (HTTP 429)` or `could not be reached (network). Asking again in ~N minutes` | Not a stop: the endpoint is busy or the network is down. The gate waits 5, 10, 15, 15 ... minutes (longer if the endpoint's `Retry-After` says so) and gives up after an hour. |
 | `... would reach the X% kept for you ... Looking again at <time>` | Not a stop: `--reserve` keeps part of the week for you, and that part shrinks as the week goes by. |
 | `this task spent X% of the week, its budget is Y%; try again at <time>` | `--task-budget` is spent (exit `7`). |
+| `5-hour window limit reached. Resuming at <time>` | Not a stop: `--window-threshold` leaves the rest of the window for you; the session goes on after the reset. |
 | `weekly usage could not be determined` | Couldn't read usage; stopping rather than running blind. `--allow-unknown-usage` flips this. |
 
 Exit code is `0` only when the task actually completed. The other codes say
@@ -297,6 +323,7 @@ Everything after `--` is passed to `claude` verbatim; nightshift only adds
 |---|---|---|
 | `-f, --task-file FILE` | - | Read the task prompt from a file, `-` for stdin. Not together with a task argument. |
 | `--min-window-left` | 5 | Minimum % of the 5-hour window left before a session may start; `0` disables. |
+| `--window-threshold` | 100 | Work in a 5-hour window only below this % of it (all usage, yours too); at the limit wait for the reset, also stopping and later resuming a running session. |
 | `-r, --max-retries` | 10 | Resume attempts across limits and turn caps. |
 | `--usage-max-age` | 120 | How long a usage reading from the stream stays fresh before re-querying. |
 | `--allow-unknown-usage` | off | Run even when usage can't be read. |

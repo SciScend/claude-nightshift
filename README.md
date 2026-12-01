@@ -198,9 +198,18 @@ reserve is released gradually, from the start of the week. `--usage-json -t
 95 --reserve 50` prints the shares (`kept`, `released`, `leftover`,
 `max_by_reset`) next to the usage.
 
+`--window-threshold PCT` does the same for the 5-hour window: the run works
+in a window only while the window's usage is below PCT, yours included, so
+the rest of it is left for you. At the limit it waits for the window's
+reset, also stopping a running session (checked every `--spend-interval`
+seconds) and resuming it after the reset. This is not an exit, and such a
+window counts towards `-w`. With 50, a window costs about half of the week
+that a full one does.
+
 `--limits-file FILE` (JSON with any of `threshold`, `reserve`, `task_budget`,
-`use_leftover`) is read again before every session and during one, so a
-wrapper can change the limits of a run that is already going.
+`use_leftover`, `window_threshold`) is read again before every session and
+during one, so a wrapper can change the limits of a run that is already
+going.
 
 ---
 

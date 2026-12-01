@@ -27,6 +27,7 @@ __all__ = [
     "spend_arg",
     "week_of_arg",
     "threshold_arg",
+    "window_threshold_arg",
     "median",
 ]
 
@@ -120,6 +121,20 @@ def threshold_arg(value):
     return pct
 
 
+def window_threshold_arg(value):
+    """Parse --window-threshold: a 5-hour usage in percent, above 0."""
+    try:
+        pct = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"--window-threshold is a percentage, got {value!r}"
+        ) from None
+    if not 0 < pct <= 100:
+        raise argparse.ArgumentTypeError(
+            "--window-threshold must be above 0 and at most 100")
+    return pct
+
+
 def median(values):
     """Median of a list, or None if empty. Robust to the odd runaway session."""
     ordered = sorted(values)
@@ -197,8 +212,12 @@ class Budget:
     def __init__(self, threshold, max_windows=None, horizon=None, predictive=False,
                  spend=None, spend_share=1, ledger=None, week_of=None,
                  next_threshold=None, reserve=0.0, task_budget=None,
-                 use_leftover=False, limits_file=None, clock=time.time):
+                 use_leftover=False, limits_file=None, window_threshold=100.0,
+                 clock=time.time):
         self.threshold = threshold
+        # The 5-hour usage at which this run stops working in a window and
+        # waits for its reset; 100 is no limit of its own.
+        self.window_threshold = float(window_threshold or 100.0)
         # Shares of the week (share.py): the user's reserve, released as the
         # week goes by, and this task's weekly budget over all its runs.
         self.reserve = float(reserve or 0.0)
@@ -471,7 +490,8 @@ class Budget:
 
     def reload_limits(self) -> None:
         """Take changed limits from ``--limits-file`` (JSON with any of
-        ``threshold``, ``reserve``, ``task_budget``, ``use_leftover``)."""
+        ``threshold``, ``reserve``, ``task_budget``, ``use_leftover``,
+        ``window_threshold``)."""
         if not self.limits_file:
             return
         try:
@@ -486,12 +506,15 @@ class Budget:
             return
         self._limits_mtime = mtime
         changed = []
-        for key in ("threshold", "reserve", "task_budget", "use_leftover"):
+        for key in ("threshold", "reserve", "task_budget", "use_leftover",
+                    "window_threshold"):
             if key not in limits:
                 continue
             value = limits[key]
             if key == "use_leftover":
                 value = bool(value)
+            elif key == "window_threshold":
+                value = float(value) if value else 100.0
             elif value is not None:
                 value = float(value)
             elif key != "task_budget":
@@ -511,6 +534,23 @@ class Budget:
             self.ledger.use_leftover = self.use_leftover
             if changed:
                 self.ledger.set_task(self.task_budget, self.use_leftover)
+
+    @property
+    def window_limited(self) -> bool:
+        return self.window_threshold < 100
+
+    def window_refusal(self, five_pct, five_resets):
+        """Why this run should not work in the current 5-hour window any
+        more (``--window-threshold``), or None. A reading whose window has
+        already reset says nothing about the new one."""
+        if not self.window_limited or five_pct is None:
+            return None
+        if five_resets and five_resets <= self.clock():
+            return None
+        if five_pct < self.window_threshold:
+            return None
+        return (f"the 5-hour window is {five_pct:.0f}% spent, the window limit "
+                f"is {self.window_threshold:g}%")
 
     def task_spent(self) -> float:
         """What this run's task (all runs of its key) spent this week."""
