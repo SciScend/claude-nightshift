@@ -149,7 +149,20 @@ counted against `-w` nor used as a sample of what a window costs. It does still
 spend real weekly budget, so a tight run ceiling can still stop the run — which
 is the other reason to leave this gate on.
 
-### `--window-threshold` - leave part of each window for you
+### Two things worth knowing about `auto`
+
+**It never quite empties the pool.** Each run takes a *share* of what remains,
+so the remainder decays but never reaches zero. Slight systematic under-use, and
+the price of never being caught out.
+
+**The last day is generous.** As the reset approaches, `horizon / time_to_reset`
+approaches 1, so the allowance approaches everything left. Use-it-or-lose-it,
+automatically. Expect the first day of a weekly window to feel much tighter than
+the last.
+
+---
+
+## Leaving part of each 5-hour window for you
 
 ```bash
 claude-nightshift --window-threshold 50 "long task"
@@ -158,7 +171,7 @@ claude-nightshift --window-threshold 50 "long task"
 The run works in a 5-hour window only while the window's usage is below 50%.
 It is a ceiling on the window's whole usage, yours included, not the run's
 own share: whatever you have used, the rest of the window stays yours, and
-parallel runs keep to it together. The gate above measures what is left up
+parallel runs keep to it together. The `--min-window-left` gate measures what is left up
 to the limit instead of up to 100%, and during a session the figure is
 checked every `--spend-interval` seconds. At the limit nightshift stops
 Claude, waits for the window's reset and resumes the same session:
@@ -174,16 +187,84 @@ in whole percent and is checked every two minutes, so a run can go a few
 percent past the limit. `--limits-file` can change the limit
 (`window_threshold`) while the run goes on.
 
-### Two things worth knowing about `auto`
+---
 
-**It never quite empties the pool.** Each run takes a *share* of what remains,
-so the remainder decays but never reaches zero. Slight systematic under-use, and
-the price of never being caught out.
+## Several runs, one week
 
-**The last day is generous.** As the reset approaches, `horizon / time_to_reset`
-approaches 1, so the allowance approaches everything left. Use-it-or-lose-it,
-automatically. Expect the first day of a weekly window to feel much tighter than
-the last.
+### `--run-id` and `--spend` - a budget per run
+
+All runs on one account share the same 5-hour window and the same weekly
+pool, and the usage figures only say what the account as a whole has spent.
+To give each of several parallel runs its own budget, name the runs and cap
+them:
+
+```bash
+claude-nightshift --run-id docs --spend 5 -f docs-task.md
+claude-nightshift --run-id api  --spend auto --spend-share 2 -f api-task.md
+```
+
+`--spend PCT` stops the run once its own share of the weekly pool reaches
+PCT. `--spend auto` gives it an even share of what is left below
+`--threshold`, split `--spend-share` ways. Unlike the threshold, the spend
+budget is also checked during a session (every `--spend-interval` seconds,
+default 120), and a session that runs past it is stopped, with exit code `4`.
+
+The runs keep a shared ledger in `~/.claude/nightshift-ledger.json`. Each
+time the weekly figure rises, the rise is split between the runs by the
+tokens each used since the last rise, priced per model (replaced by
+Claude's exact cost when a session ends). It is an estimate: the figures
+come in whole percent, and your own use of Claude during a session is
+charged to the runs that are in one. `--runs-json` prints the runs with what
+each spent and its budget.
+
+### `--week-of` and `--next-threshold` - staying in one week
+
+The weekly figure drops to about zero when the weekly limit resets, so a run
+that is still going would carry on into the new week. `--week-of EPOCH|now`
+ties the run to the week that was current at that moment: once the weekly
+limit has reset after it, no session starts and the run exits `6`. A session
+that is running at the reset is not cut short.
+
+`--next-threshold PCT` lets the run go on into the next week, up to PCT% of
+it. Reaching `--threshold` before the reset is then a wait, not a stop; the
+run exits `6` at the reset after that.
+
+```bash
+# Up to all of this week, but at most 50% of the next one
+claude-nightshift -t 100 --week-of now --next-threshold 50 -f task.md
+```
+
+### `--reserve` and `--task-budget` - sharing the week with yourself
+
+For a queue of tasks that should work while you are away, but not eat the
+whole week:
+
+```bash
+claude-nightshift -t 95 --reserve 50 --run-id api-1 --task-key api \
+  --task-budget 15 --use-leftover -f api-task.md
+```
+
+- `--task-budget PCT` is what the task (all runs with the same
+  `--task-key`) may spend of the week since the weekly reset. When it is
+  spent the run exits `7`, also during a session, and records in the ledger
+  when to try again.
+- `--reserve PCT` keeps that much of the week for you, but only the part
+  you may still need: `kept = min(PCT x time left / week, PCT - what you
+  spent)`. No session starts while the week's usage would reach
+  `--threshold - kept`; the run waits and looks again within an hour.
+- What you did not use and no longer need is *released*. A run with
+  `--use-leftover` may go past its task budget with it.
+- `-t` stays the hard ceiling.
+
+`--usage-json -t 95 --reserve 50` prints the shares (`kept`, `released`,
+`leftover`, `max_by_reset`) next to the usage.
+
+### `--limits-file` - changing the limits of a running run
+
+`--limits-file FILE` is a JSON file with any of `threshold`, `reserve`,
+`task_budget`, `use_leftover` and `window_threshold`. It is read again before
+every session and during one, so a wrapper (such as claude-backlog) can
+change the limits of a run that is already going.
 
 ---
 
@@ -256,7 +337,7 @@ why the run stopped, so a script can decide what to do next:
 | `1` | Failed: Claude exited with an error, or `--max-retries` ran out. | Look at the log. |
 | `2` | Usage error: bad arguments (argparse), unreadable or empty `--task-file`. | Fix the command. |
 | `3` | Weekly limit: `--threshold` reached (also by `--hard-stop`). No budget left this week. | Stop; nothing else should start either. |
-| `4` | Run budget spent: the `-w N` window count or the `-w auto` run ceiling, task not finished. | Run it again later; it resumes from the status file. |
+| `4` | Run budget spent: the `-w N` window count, the `-w auto` run ceiling or `--spend`, task not finished. | Run it again later; it resumes from the status file. |
 | `5` | Weekly usage could not be read (a rate-limited or unreachable endpoint after an hour of waiting), so no session was started. | Stop; it is an environment problem (login, network), not the task. |
 | `6` | The week ended: the weekly limit reset after `--week-of` (with `--next-threshold`: reset a second time). | Stop; start again when you want to spend the new week. |
 | `7` | The task's weekly budget (`--task-budget`) is spent, and nothing of the `--reserve` is released for it. | Let the task rest until the `retry_at` the ledger gives (`--runs-json`), and run other tasks meanwhile. |
@@ -324,7 +405,20 @@ Everything after `--` is passed to `claude` verbatim; nightshift only adds
 | `-f, --task-file FILE` | - | Read the task prompt from a file, `-` for stdin. Not together with a task argument. |
 | `--min-window-left` | 5 | Minimum % of the 5-hour window left before a session may start; `0` disables. |
 | `--window-threshold` | 100 | Work in a 5-hour window only below this % of it (all usage, yours too); at the limit wait for the reset, also stopping and later resuming a running session. |
+| `--run-id ID` | - | Name the run in the shared ledger. Needed for `--spend` and `--task-budget`. |
+| `--spend PCT\|auto` | off | Stop once this run has spent PCT% of the week (its own share), also during a session. |
+| `--spend-share N` | 1 | With `--spend auto`: how many runs share what is left. |
+| `--spend-interval SEC` | 120 | How often the budgets and the window limit are checked during a session. |
+| `--reserve PCT` | 0 | Keep PCT% of the week for you, the part you may still need. |
+| `--task-key KEY` | the run id | Runs with the same key share one `--task-budget`. |
+| `--task-budget PCT` | off | The task may spend PCT% of the week, over all its runs; then exit 7. |
+| `--use-leftover` | off | With `--task-budget`: go on with the released part of the reserve. |
+| `--limits-file FILE` | - | JSON with limits that are read again before and during sessions. |
 | `-r, --max-retries` | 10 | Resume attempts across limits and turn caps. |
+| `--resume` | off | Resume the last Claude session. |
+| `--status-file FILE` | `.nightshift-status.md` | Where the progress summary between sessions goes. |
+| `--usage-json` | off | Print the current usage (and the shares, with `--reserve`) as JSON, then exit. |
+| `--runs-json` | off | Print the runs in the ledger as JSON, then exit. |
 | `--usage-max-age` | 120 | How long a usage reading from the stream stays fresh before re-querying. |
 | `--allow-unknown-usage` | off | Run even when usage can't be read. |
 | `--raw-output` | off | Plain text instead of stream-json; falls back to matching limit messages as English. |
@@ -377,6 +471,12 @@ claude-nightshift -t 70 --no-overshoot "task"
 
 # Everything you've got before the weekly reset
 claude-nightshift -t 95 "task"
+
+# Leave half of every 5-hour window for yourself
+claude-nightshift --window-threshold 50 -w auto --horizon 10h "task"
+
+# A task from a queue: 15% of the week, half of the week kept for you
+claude-nightshift -t 95 --reserve 50 --run-id t-1 --task-key t --task-budget 15 "task"
 
 # Cheap and bounded, for something exploratory
 claude-nightshift -m haiku -e low --max-turns 30 -w 1 "task"
