@@ -17,6 +17,8 @@ LIMIT_PHRASES = (
     "hit your limit",  # "You've hit your limit · resets 3pm"
     "hit your usage limit",
     "hit your session limit",
+    "hit your 5-hour limit",  # "You have hit your 5-hour limit, resets 7:20pm"
+    "hit your weekly limit",
     "reached your usage limit",
     "reached your weekly usage limit",
     "out of usage credits",

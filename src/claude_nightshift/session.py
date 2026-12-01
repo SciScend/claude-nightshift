@@ -13,7 +13,13 @@ from claude_nightshift.logsetup import get_logger, log_output
 from claude_nightshift.timeutil import parse_iso_epoch
 from claude_nightshift.usage import Usage
 
-__all__ = ["SessionResult", "run_session", "classify", "usage_from_rate_limit_event"]
+__all__ = [
+    "SessionResult",
+    "run_session",
+    "classify",
+    "is_limit_message",
+    "usage_from_rate_limit_event",
+]
 
 logger = get_logger(__name__)
 
@@ -40,6 +46,11 @@ class SessionResult:
         self.usage = None  # Usage built from the last rate_limit_event
         self.output_text = ""
         self.text_limit_seen = False
+        # Set for good once the stream reports a usage limit (a rejected
+        # rate_limit_event, or Claude Code's own limit message). A session can
+        # end with a "success" result after that, e.g. when background agents
+        # report back, so the last result alone does not tell.
+        self.limit_seen = False
         self.duration = 0.0  # wall-clock seconds the claude process ran
 
 
@@ -130,6 +141,25 @@ def usage_from_rate_limit_event(event):
     )
 
 
+def is_limit_message(event) -> bool:
+    """Is this assistant event Claude Code's own usage-limit notice?
+
+    Claude Code reports a usage limit as a synthetic assistant message
+    ("You've hit your 5-hour limit ..."), not as a non-JSON line. Only
+    synthetic or error messages are checked, so Claude's own text that
+    merely talks about limits does not count.
+    """
+    message = event.get("message") or {}
+    if event.get("error") == "rate_limit":
+        return True
+    if message.get("model") != "<synthetic>" and not event.get("error"):
+        return False
+    for block in message.get("content") or []:
+        if block.get("type") == "text" and looks_like_limit(block.get("text") or ""):
+            return True
+    return False
+
+
 def run_session(cmd, structured=True, ledger=None) -> SessionResult:
     """Launch one claude process, stream its output, and collect what we need.
 
@@ -186,6 +216,8 @@ def run_session(cmd, structured=True, ledger=None) -> SessionResult:
             usage = usage_from_rate_limit_event(event)
             if usage:
                 session.usage = usage
+                if usage.status == "rejected":
+                    session.limit_seen = True
                 if ledger:
                     ledger.observe(usage)
             continue
@@ -195,8 +227,11 @@ def run_session(cmd, structured=True, ledger=None) -> SessionResult:
             if ledger:
                 ledger.result(event)
 
-        if etype == "assistant" and ledger:
-            ledger.message(event.get("message") or {})
+        if etype == "assistant":
+            if is_limit_message(event):
+                session.limit_seen = True
+            if ledger:
+                ledger.message(event.get("message") or {})
 
         rendered = _render_stream_event(event)
         if rendered:
@@ -205,6 +240,7 @@ def run_session(cmd, structured=True, ledger=None) -> SessionResult:
             log_output(out)
 
     proc.wait()
+    proc.stdout.close()
     set_current_process(None)
 
     session.returncode = proc.returncode
@@ -219,6 +255,11 @@ def classify(session: SessionResult) -> str:
     Returns one of ``success``, ``limit``, ``max_turns``, ``transient``, ``failed``.
     """
     result = session.result
+
+    if session.limit_seen:
+        # Before the result: a limit hit mid-session can still be followed by
+        # a "success" result, and that is not a finished task.
+        return "limit"
 
     if result is not None:
         # Structured result available — trust it over any text matching.
