@@ -162,6 +162,9 @@ def test_usage_json_prints_both_windows(monkeypatch, capsys):
     monkeypatch.setattr(cli, "fetch_usage", lambda attempts=3: snapshot)
     assert main(["--usage-json"]) == 0
     data = json.loads(capsys.readouterr().out)
+    shares = data.pop("shares")
+    assert shares["kept"] == 0 and shares["ceiling"] == 70.0
+    assert data.pop("window_cost") > 0
     assert data == {
         "weekly_pct": 42.0,
         "weekly_resets": 1800000000,
@@ -208,3 +211,24 @@ def test_next_threshold_usage_errors(capsys, argv, message):
         main(argv)
     assert exc.value.code == 2
     assert message in capsys.readouterr().err
+
+
+def test_usage_json_shows_the_shares_with_a_reserve(monkeypatch, capsys):
+    import time as _time
+
+    from claude_nightshift.usage import Usage
+
+    resets = _time.time() + 3.5 * 86400  # half the week left
+    snapshot = Usage(weekly_pct=20.0, weekly_resets=resets, source="test", observed_at=1.0)
+    monkeypatch.setattr(cli, "fetch_usage", lambda attempts=3: snapshot)
+    assert main(["--usage-json", "-t", "95", "--reserve", "50"]) == 0
+    shares = json.loads(capsys.readouterr().out)["shares"]
+    assert shares["mine"] == 20.0  # no runs in the ledger: all of it is mine
+    assert shares["kept"] == 25.0  # 50% x half the week, less than 50 - 20
+    assert shares["released"] == 5.0
+    assert shares["ceiling"] == 70.0
+
+
+def test_task_budget_needs_a_run_id():
+    with pytest.raises(SystemExit):
+        main(["--task-budget", "10", "do it"])

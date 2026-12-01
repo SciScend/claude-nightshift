@@ -7,6 +7,7 @@ import json
 import os
 import time
 
+from claude_nightshift import share
 from claude_nightshift.logsetup import get_logger
 from claude_nightshift.timeutil import fmt_epoch
 
@@ -195,8 +196,24 @@ class Budget:
 
     def __init__(self, threshold, max_windows=None, horizon=None, predictive=False,
                  spend=None, spend_share=1, ledger=None, week_of=None,
-                 next_threshold=None):
+                 next_threshold=None, reserve=0.0, task_budget=None,
+                 use_leftover=False, limits_file=None, clock=time.time):
         self.threshold = threshold
+        # Shares of the week (share.py): the user's reserve, released as the
+        # week goes by, and this task's weekly budget over all its runs.
+        self.reserve = float(reserve or 0.0)
+        self.task_budget = task_budget
+        self.use_leftover = bool(use_leftover)
+        self.limits_file = limits_file
+        self._limits_mtime = None
+        self.clock = clock
+        self.shares = None  # the last share.Shares the gate computed
+        self._resets = None  # the weekly reset of the last reading
+        # With stop_kind "wait_reserve": seconds until the gate looks again.
+        self.wait_seconds = None
+        if ledger and task_budget is not None:
+            ledger.budget = task_budget
+            ledger.use_leftover = self.use_leftover
         self.week_of = week_of  # unix epoch seconds, or None
         # The threshold for the week after the one of --week-of, or None.
         self.next_threshold = next_threshold if week_of is not None else None
@@ -390,6 +407,10 @@ class Budget:
                 f"{self.max_windows} five-hour window(s) used"
             )
 
+        refused = self.share_check(usage)
+        if refused:
+            return refused
+
         name = "run ceiling" if self.run_ceiling < self.threshold else "threshold"
         refused_kind = "run_budget" if name == "run ceiling" else "weekly_limit"
 
@@ -431,11 +452,145 @@ class Budget:
                 return False, reason
 
         detail = f"7-day usage {pct:.1f}%, {name} {self.run_ceiling:.1f}%"
+        if self.shares is not None and self.reserve:
+            detail += f", kept for you {self.shares.kept:.1f}%"
+        if self.task_budget is not None and self.ledger:
+            detail += (f", task spent {self.task_spent():.1f}% of "
+                       f"{self.task_budget:g}% this week")
         if self.max_windows is not None:
             detail += f", window {self.windows_used + 1}/{self.max_windows}"
         if self.spend_cap is not None and self.ledger:
             detail += f", spent {self.ledger.spent:.1f}% of {self.spend_cap:.1f}%"
         return True, detail
+
+    # --- shares of the week ------------------------------------------------
+
+    @property
+    def shares_enabled(self) -> bool:
+        return bool(self.reserve) or self.task_budget is not None or bool(self.limits_file)
+
+    def reload_limits(self) -> None:
+        """Take changed limits from ``--limits-file`` (JSON with any of
+        ``threshold``, ``reserve``, ``task_budget``, ``use_leftover``)."""
+        if not self.limits_file:
+            return
+        try:
+            mtime = os.stat(self.limits_file).st_mtime
+            if mtime == self._limits_mtime:
+                return
+            with open(self.limits_file) as f:
+                limits = json.load(f) or {}
+        except (OSError, ValueError) as exc:
+            if self._limits_mtime is not None:
+                logger.warning(f"[limits] could not read {self.limits_file}: {exc}")
+            return
+        self._limits_mtime = mtime
+        changed = []
+        for key in ("threshold", "reserve", "task_budget", "use_leftover"):
+            if key not in limits:
+                continue
+            value = limits[key]
+            if key == "use_leftover":
+                value = bool(value)
+            elif value is not None:
+                value = float(value)
+            elif key != "task_budget":
+                continue
+            if getattr(self, key) != value:
+                setattr(self, key, value)
+                changed.append(f"{key} {value}")
+        if "threshold" in limits and not self.in_next_week:
+            if self.requested_windows == "auto":
+                self.run_ceiling = min(self.run_ceiling, self.threshold)
+            else:
+                self.run_ceiling = self.threshold
+        if changed:
+            logger.info(f"[limits] from {self.limits_file}: {', '.join(changed)}")
+        if self.ledger:
+            self.ledger.budget = self.task_budget
+            self.ledger.use_leftover = self.use_leftover
+            if changed:
+                self.ledger.set_task(self.task_budget, self.use_leftover)
+
+    def task_spent(self) -> float:
+        """What this run's task (all runs of its key) spent this week."""
+        if not self.ledger:
+            return 0.0
+        entry = self.ledger.week()["keys"].get(self.ledger.key) or {}
+        return entry.get("spent", 0.0)
+
+    def compute_shares(self, weekly_pct, weekly_resets):
+        week = self.ledger.week() if self.ledger else {"tasks": 0.0, "overspent": 0.0}
+        return share.compute(weekly_pct, weekly_resets, self.clock(),
+                             self.reserve, self.threshold, week["tasks"],
+                             week["overspent"], self.window_cost)
+
+    def budget_refusal(self, shares):
+        """Why this task may not go on with its weekly budget spent, or None.
+        Sets ``retry_at`` in the ledger when it may not."""
+        if self.task_budget is None or not self.ledger:
+            return None
+        spent = self.task_spent()
+        if spent < self.task_budget:
+            return None
+        if self.use_leftover and shares is not None and shares.leftover > 0:
+            return None
+        now = self.clock()
+        resets = self._resets
+        if self.use_leftover:
+            retry = share.leftover_wait(self.window_cost, self.reserve, resets, now)
+            why = (f"this task spent {spent:.1f}% of the week, its budget is "
+                   f"{self.task_budget:g}%, and nothing of your share is released "
+                   f"for it now")
+        else:
+            retry = resets or now + share.MAX_WAIT
+            why = (f"this task spent {spent:.1f}% of the week, its budget is "
+                   f"{self.task_budget:g}%")
+        self.ledger.set_retry_at(retry)
+        return f"{why}; try again at {fmt_epoch(retry)}"
+
+    def share_check(self, usage):
+        """The gate's part for ``--reserve`` and ``--task-budget``: ``(False,
+        reason)`` when it refuses, None when it has no objection."""
+        if not self.shares_enabled:
+            return None
+        self.reload_limits()
+        self._resets = usage.weekly_resets
+        pct = usage.weekly_pct
+        shares = self.compute_shares(pct, usage.weekly_resets)
+        self.shares = shares
+        why = self.budget_refusal(shares)
+        if why:
+            self.stop_kind = "task_budget"
+            return False, why
+        margin = self.window_cost if self.predictive else 0.0
+        if self.reserve and pct + margin >= shares.ceiling and pct + margin < self.threshold:
+            self.stop_kind = "wait_reserve"
+            self.wait_seconds = share.reserve_wait(pct, self.threshold, self.reserve,
+                                                   usage.weekly_resets, self.clock(),
+                                                   margin)
+            window = f" + {margin:.1f}% for a window" if margin else ""
+            return False, (
+                f"7-day usage {pct:.1f}%{window} would reach the {shares.kept:.1f}% "
+                f"kept for you (never above {self.threshold:g}%, you spent "
+                f"{shares.mine:.1f}% of your {self.reserve:g}%)"
+            )
+        return None
+
+    def session_refusal(self):
+        """In a session: the reason to stop it because the task's weekly
+        budget is spent, or None."""
+        if not self.ledger:
+            return None
+        self.reload_limits()
+        if self.task_budget is None:
+            return None
+        last = self.ledger.last_reading()
+        shares = None
+        if last:
+            self._resets = last.get("weekly_resets")
+            shares = self.compute_shares(last["weekly_pct"], self._resets)
+        return self.budget_refusal(shares)
 
     def note_window(self, before, after, duration=None) -> None:
         """Count one consumed 5-hour window and learn what it cost.

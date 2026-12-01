@@ -136,7 +136,9 @@ def test_finished_runs_take_no_share_and_are_listed_as_finished():
     a.observe(reading(12))
     assert a.spent == pytest.approx(2)
     runs = read_runs()
-    assert runs["b"] == {"spent": 0, "cap": 4, "active": False, "finished": True}
+    assert runs["b"] == {"spent": 0, "week_spent": 0, "cap": 4, "key": "b", "budget": None,
+                         "use_leftover": False, "retry_at": None, "active": False,
+                         "finished": True}
     assert runs["a"]["active"] and not runs["a"]["finished"]
 
 
@@ -279,3 +281,50 @@ def test_runs_json_reads_only_the_ledger(monkeypatch, capsys):
     monkeypatch.setattr(cli, "fetch_usage", lambda attempts=3: pytest.fail("no network"))
     assert cli.main(["--runs-json"]) == 0
     assert json.loads(capsys.readouterr().out)["t2"]["cap"] == 2
+
+
+# --- the week: per key, reset at the weekly reset -----------------------------
+
+
+def test_runs_of_one_key_add_up_for_the_week_and_start_again_at_the_reset():
+    first = Ledger("t-1", key="t")
+    first.start()
+    first.set_task(10, False)
+    first.session(True)
+    first.observe(reading(10))
+    first.observe(reading(14))
+    first.session(False)
+    first.finish()
+    second = Ledger("t-2", key="t")
+    second.start()
+    second.set_task(10, False)
+    second.session(True)
+    second.observe(reading(17))
+    week = second.week()
+    assert week["keys"]["t"]["spent"] == pytest.approx(7)
+    assert week["keys"]["t"]["budget"] == 10
+    assert week["tasks"] == pytest.approx(7)
+    assert week["overspent"] == 0
+    assert first.spent == pytest.approx(4)  # what the run spent, all weeks
+    second.observe(reading(1, resets=RESETS + 7 * 86400))
+    assert second.week()["keys"]["t"]["spent"] == 0
+    assert read_runs()["t-2"]["spent"] == pytest.approx(3)
+
+
+def test_spending_past_the_budget_counts_as_overspent():
+    a = Ledger("a", key="a")
+    a.start()
+    a.set_task(2, True)
+    a.session(True)
+    a.observe(reading(10))
+    a.observe(reading(15))
+    week = a.week()
+    assert week["overspent"] == pytest.approx(3)
+    assert read_runs()["a"]["use_leftover"] is True
+
+
+def test_the_retry_time_is_in_the_ledger():
+    a = Ledger("a")
+    a.start()
+    a.set_retry_at(1234.0)
+    assert read_runs()["a"]["retry_at"] == 1234.0

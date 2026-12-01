@@ -78,6 +78,7 @@ script (a queue, a cron job) why the run stopped:
 | `4` | Run budget spent: the `-w N` window count or the `-w auto` run ceiling, task not finished. | Run it again later; it resumes from the status file. |
 | `5` | Weekly usage could not be read (a rate-limited or unreachable endpoint after an hour of waiting), so no session was started (see `--allow-unknown-usage`). | Stop; it is an environment problem (login, network), not the task. |
 | `6` | The week ended: the weekly limit reset after `--week-of` (with `--next-threshold`: reset a second time). | Stop; start again when you want to spend the new week. |
+| `7` | The task's weekly budget (`--task-budget`) is spent, and nothing of the `--reserve` is released for it. | Let the task rest until the `retry_at` the ledger gives (`--runs-json`), and run other tasks meanwhile. |
 | `130` | Interrupted (Ctrl-C). | Stop. |
 
 > **Heads up:** every session runs with `--dangerously-skip-permissions`, because
@@ -162,6 +163,44 @@ the new week until weekly usage reaches PCT (exit `3`). A wait for a 5-hour
 reset that falls in the next week is kept. With `--spend auto` the run's
 budget grows by its share of what is left below PCT in the new week. At the
 reset after that the run exits `6`. Not together with `--hard-stop`.
+
+### Sharing the week with yourself: reserve and task budgets
+
+For a queue of tasks that should work while you are away, but not eat the
+whole week, three numbers do the job:
+
+```bash
+claude-nightshift -t 95 --reserve 50 --run-id api-1 --task-key api \
+  --task-budget 15 --use-leftover -f api-task.md
+```
+
+- `--task-budget PCT` is what the task (all runs with the same `--task-key`)
+  may spend of the week since the weekly reset. It is counted in the ledger,
+  per week, and starts again at the reset. When it is spent the run exits
+  `7`, also during a session, and records in the ledger when to try again.
+- `--reserve PCT` keeps that much of the week for you, but only the part you
+  may still need: `kept = min(PCT x time left / week, PCT - what you spent)`.
+  It shrinks as the week goes by. What you spent is the week's usage less
+  what the runs in the ledger spent. No session starts while the week's usage
+  would reach `--threshold - kept`; the run waits and looks again within an
+  hour.
+- What you did not use and no longer need is *released*:
+  `released = PCT - what you spent - kept`. A run with `--use-leftover` may go
+  past its task budget with it, while the tasks that went past their budgets
+  have not used it up.
+- `-t` stays the hard ceiling.
+
+One full 5-hour window costs about 7-8% of the week on a busy account,
+whatever the model: heavier work only reaches the 5-hour limit sooner. So
+the account can spend about 1.5% of the week per hour at most, and what is
+released only at the very end could not be spent any more. That is why the
+reserve is released gradually, from the start of the week. `--usage-json -t
+95 --reserve 50` prints the shares (`kept`, `released`, `leftover`,
+`max_by_reset`) next to the usage.
+
+`--limits-file FILE` (JSON with any of `threshold`, `reserve`, `task_budget`,
+`use_leftover`) is read again before every session and during one, so a
+wrapper can change the limits of a run that is already going.
 
 ---
 

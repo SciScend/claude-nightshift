@@ -32,6 +32,15 @@
   5, 10, 15, 15 ... minutes (or what `Retry-After` asks) and asks again, for
   up to an hour, before it exits `5`. A 429 at a 5-hour reset used to stop an
   overnight run after three minutes.
+- Shares of the week. `--task-budget PCT` with `--task-key KEY`: what a task
+  may spend of the week over all its runs, counted per week in the ledger;
+  exit `7` when it is spent (also during a session), with a `retry_at` in
+  the ledger. `--reserve PCT` keeps part of the week for the user, released
+  gradually as the week goes by; the run waits while the kept part is in
+  the way. `--use-leftover` lets a task go past its budget with what was
+  released. `--limits-file FILE` changes the limits of a running run.
+  `--usage-json` prints the shares with `--reserve`; `--runs-json` gives
+  each run's key, week's spend, budget and retry time.
 - The same wait now covers a usage endpoint that cannot be reached (no DNS,
   no route, a timeout, HTTP 5xx). A short network outage at the gate used to
   stop the run with exit `5`.

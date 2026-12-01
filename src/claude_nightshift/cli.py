@@ -56,6 +56,7 @@ EPILOG = """Examples:
   claude-nightshift --run-id a --spend 5 "spend at most 5% of the week"
   claude-nightshift --run-id b --spend auto --spend-share 2 "one of two runs"
   claude-nightshift --week-of now "stop at the weekly reset"
+  claude-nightshift -t 95 --reserve 50 --run-id t-1 --task-key t --task-budget 15 "a task"
   claude-nightshift -t 100 --week-of now --next-threshold 50 "this week, then half of the next"
   claude-nightshift --resume
   claude-nightshift --usage-json
@@ -84,6 +85,8 @@ Exit codes:
   5    weekly usage could not be read, no session started
   6    the week ended: the weekly limit reset after --week-of (with
        --next-threshold: reset a second time)
+  7    the task's weekly budget (--task-budget) is spent; the ledger
+       (--runs-json) says when to try again
   130  interrupted
 """
 
@@ -149,6 +152,28 @@ def build_parser() -> argparse.ArgumentParser:
                              "--threshold before the weekly reset waits for the "
                              "reset instead of exiting 3; the run exits 6 at the "
                              "reset after that (default: off)")
+    parser.add_argument("--reserve", type=threshold_arg, default=0.0, metavar="PCT",
+                        help="Keep PCT%% of the week for yourself, but only the part "
+                             "you may still need: it shrinks as the week goes by, and "
+                             "what you did not use is released for runs with "
+                             "--use-leftover. No session starts while the week's "
+                             "usage would reach --threshold minus the kept part; the "
+                             "run waits instead (default: 0)")
+    parser.add_argument("--task-key", type=str, default=None, metavar="KEY",
+                        help="The task this run belongs to: runs with the same key "
+                             "share one --task-budget (default: the --run-id)")
+    parser.add_argument("--task-budget", type=threshold_arg, default=None,
+                        metavar="PCT",
+                        help="The task may spend PCT%% of the week, over all its runs "
+                             "since the weekly reset; then the run exits 7, also "
+                             "during a session. Needs --run-id")
+    parser.add_argument("--use-leftover", action="store_true",
+                        help="With --task-budget: go on past the budget with the part "
+                             "of the --reserve that was released and not used yet")
+    parser.add_argument("--limits-file", type=str, default=None, metavar="FILE",
+                        help="JSON file with any of threshold, reserve, task_budget, "
+                             "use_leftover; read again before every session and "
+                             "during one, so the limits of a running task can change")
     parser.add_argument("--horizon", type=parse_duration, default=12 * 3600,
                         metavar="DURATION",
                         help="How long you are leaving nightshift unattended, e.g. 20h, "
@@ -238,8 +263,9 @@ def load_task_file(path):
     return text
 
 
-def usage_as_json(usage, runs=None):
-    """The ``--usage-json`` document for a Usage snapshot and the ledger's runs."""
+def usage_as_json(usage, runs=None, shares=None, window_cost=None):
+    """The ``--usage-json`` document for a Usage snapshot, the ledger's runs
+    and, with ``--reserve``, the shares of the week."""
     return json.dumps({
         "weekly_pct": usage.weekly_pct,
         "weekly_resets": usage.weekly_resets,
@@ -248,15 +274,19 @@ def usage_as_json(usage, runs=None):
         "source": usage.source,
         "observed_at": usage.observed_at,
         "runs": runs or {},
+        "shares": shares.as_dict() if shares else None,
+        "window_cost": window_cost,
     })
 
 
-def print_usage_json() -> int:
+def print_usage_json(args) -> int:
     usage = fetch_usage(attempts=1)
     if usage is None or usage.weekly_pct is None:
         print(json.dumps({"error": "usage could not be read"}))
         return int(Outcome.USAGE_UNKNOWN)
-    print(usage_as_json(usage, read_runs()))
+    budget = Budget(args.threshold, reserve=args.reserve, ledger=Ledger("usage-json"))
+    shares = budget.compute_shares(usage.weekly_pct, usage.weekly_resets)
+    print(usage_as_json(usage, read_runs(), shares, budget.window_cost))
     return 0
 
 
@@ -320,6 +350,16 @@ def log_banner(args, budget, claude_cmd) -> None:
     elif args.week_of is not None:
         logger.info(f"  Week          : the one current at {fmt_epoch(args.week_of)}; "
                     f"stop when the weekly limit resets")
+    if budget.reserve:
+        logger.info(f"  Kept for you  : {budget.reserve:g}% of the week, released as "
+                    f"the week goes by")
+    if budget.task_budget is not None:
+        key = args.task_key or args.run_id
+        extra = ", may use what you leave unused" if budget.use_leftover else ""
+        logger.info(f"  Task budget   : {budget.task_budget:g}% of the week for "
+                    f"task {key}{extra}")
+    if args.limits_file:
+        logger.info(f"  Limits file   : {args.limits_file}")
     if args.max_windows == "auto":
         logger.info(f"  Window budget : auto, over a {args.horizon / 3600:.0f}h horizon")
     elif args.max_windows:
@@ -364,13 +404,17 @@ def main(argv=None) -> int:
     args.claude_raw = claude_raw
 
     if args.usage_json:
-        return print_usage_json()
+        return print_usage_json(args)
     if args.runs_json:
         print(json.dumps(read_runs()))
         return 0
 
     if args.spend is not None and not args.run_id:
         parser.error("--spend needs --run-id")
+    if (args.task_budget is not None or args.use_leftover) and not args.run_id:
+        parser.error("--task-budget and --use-leftover need --run-id")
+    if args.use_leftover and args.task_budget is None and not args.limits_file:
+        parser.error("--use-leftover needs --task-budget")
     if args.spend_share < 1:
         parser.error("--spend-share must be at least 1")
     if args.next_threshold is not None and args.week_of is None:
@@ -408,7 +452,7 @@ def main(argv=None) -> int:
     if log_path:
         logger.info(f"Logging to {log_path}")
 
-    ledger = Ledger(args.run_id) if args.run_id else None
+    ledger = Ledger(args.run_id, key=args.task_key) if args.run_id else None
     budget = Budget(
         args.threshold,
         max_windows=args.max_windows,
@@ -419,7 +463,12 @@ def main(argv=None) -> int:
         ledger=ledger,
         week_of=args.week_of,
         next_threshold=args.next_threshold,
+        reserve=args.reserve,
+        task_budget=args.task_budget,
+        use_leftover=args.use_leftover,
+        limits_file=args.limits_file,
     )
+    budget.reload_limits()
 
     log_banner(args, budget, claude_cmd)
 
@@ -432,7 +481,8 @@ def main(argv=None) -> int:
 
     if ledger:
         ledger.start(budget.spend_cap)
-    if ledger and args.spend is not None:
+    if ledger and (args.spend is not None or budget.task_budget is not None
+                   or args.limits_file):
         threading.Thread(
             target=spend_watch_thread,
             args=(budget, args.spend_interval),

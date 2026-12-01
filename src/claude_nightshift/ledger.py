@@ -9,7 +9,11 @@ shared ledger file:
 - its *weight*: the tokens it has used, priced per model in approximate
   US dollars (replaced by Claude's exact ``total_cost_usd`` when a session
   ends), and
-- its *spent* share of the weekly pool, in weekly percent.
+- its *spent* share of the weekly pool, in weekly percent, and the part of
+  it spent since the last weekly reset (*week_spent*).
+
+Runs can share a *key* (``--task-key``): the runs of one task, whose
+``--task-budget`` counts what all of them spent this week.
 
 Whenever a run sees the weekly figure rise, the rise is split between the
 runs by how much weight each gained since the last split. When no run
@@ -41,6 +45,7 @@ __all__ = [
     "ledger_path",
     "read_runs",
     "message_cost",
+    "week_summary",
 ]
 
 logger = get_logger(__name__)
@@ -152,6 +157,7 @@ def _attribute(data, pct, resets, now) -> None:
     if reset:
         for run in data["runs"].values():
             run["attributed_weight"] = run.get("weight", 0.0)
+            run["week_spent"] = 0.0
         return
 
     delta = pct - last["weekly_pct"]
@@ -169,6 +175,7 @@ def _attribute(data, pct, resets, now) -> None:
         shares = {rid: 1.0 / len(active) for rid in active}
     for rid, share in shares.items():
         runs[rid]["spent"] = runs[rid].get("spent", 0.0) + delta * share
+        runs[rid]["week_spent"] = runs[rid].get("week_spent", 0.0) + delta * share
     for rid in gains:
         runs[rid]["attributed_weight"] = runs[rid].get("weight", 0.0)
 
@@ -180,15 +187,41 @@ def _prune(data, now) -> None:
             del data["runs"][rid]
 
 
+def week_summary(data) -> dict:
+    """What the runs spent this week: in all, per key, and past the keys'
+    own budgets.
+
+    ``{"tasks": pct, "overspent": pct, "keys": {key: {"spent", "budget"}}}``;
+    a key's budget is the one its most recently updated run gave.
+    """
+    keys = {}
+    for rid, run in sorted(data["runs"].items(), key=lambda kv: kv[1].get("updated", 0)):
+        key = run.get("key") or rid
+        entry = keys.setdefault(key, {"spent": 0.0, "budget": None})
+        entry["spent"] += run.get("week_spent", 0.0)
+        if "budget" in run:
+            entry["budget"] = run.get("budget")
+    tasks = sum(k["spent"] for k in keys.values())
+    overspent = sum(max(0.0, k["spent"] - k["budget"])
+                    for k in keys.values() if k["budget"] is not None)
+    return {"tasks": tasks, "overspent": overspent, "keys": keys}
+
+
 def read_runs(path=None) -> dict:
-    """The runs in the ledger: ``{run_id: {spent, cap, active, finished}}``."""
+    """The runs in the ledger: ``{run_id: {spent, week_spent, cap, key, budget,
+    use_leftover, retry_at, active, finished}}``."""
     data = _load(path or ledger_path())
     out = {}
     for rid, run in data["runs"].items():
         alive = not run.get("finished") and _pid_alive(run.get("pid"))
         out[rid] = {
             "spent": round(run.get("spent", 0.0), 2),
+            "week_spent": round(run.get("week_spent", 0.0), 2),
             "cap": run.get("cap"),
+            "key": run.get("key") or rid,
+            "budget": run.get("budget"),
+            "use_leftover": bool(run.get("use_leftover")),
+            "retry_at": run.get("retry_at"),
             "active": bool(run.get("active")) and alive,
             "finished": not alive,
         }
@@ -198,8 +231,12 @@ def read_runs(path=None) -> dict:
 class Ledger:
     """This run's entry in the shared ledger."""
 
-    def __init__(self, run_id, path=None, clock=time.time):
+    def __init__(self, run_id, path=None, clock=time.time, key=None):
         self.run_id = run_id
+        self.key = key or run_id
+        self.budget = None  # the key's weekly budget, in weekly percent
+        self.use_leftover = False
+        self.retry_at = None
         self.path = path or ledger_path()
         self.clock = clock
         self._lock = threading.Lock()
@@ -224,6 +261,10 @@ class Ledger:
             run["updated"] = now
             run["weight"] = self.weight
             run["cap"] = self.cap
+            run["key"] = self.key
+            run["budget"] = self.budget
+            run["use_leftover"] = self.use_leftover
+            run["retry_at"] = self.retry_at
             change(data, run)
             _prune(data, now)
             _save(self.path, data)
@@ -248,6 +289,22 @@ class Ledger:
     def set_cap(self, cap) -> None:
         self.cap = cap
         self._safe_update(lambda data, run: None)
+
+    def set_task(self, budget, use_leftover) -> None:
+        """Record the key's weekly budget and whether it may use the
+        user's released share, for the other runs' sums."""
+        self.budget = budget
+        self.use_leftover = bool(use_leftover)
+        self._safe_update(lambda data, run: None)
+
+    def set_retry_at(self, when) -> None:
+        """When this run's task may try again (its budget is spent)."""
+        self.retry_at = when
+        self._safe_update(lambda data, run: None)
+
+    def week(self) -> dict:
+        """:func:`week_summary` of the ledger as it is now."""
+        return week_summary(_load(self.path))
 
     def session(self, active) -> None:
         """Mark the start or the end of a Claude session."""
@@ -295,6 +352,11 @@ class Ledger:
         run = _load(self.path)["runs"].get(self.run_id) or {}
         self.spent = run.get("spent", self.spent)
         return self.spent
+
+    def last_reading(self):
+        """The last usage reading any run recorded: ``{weekly_pct,
+        weekly_resets, at}``, or None."""
+        return _load(self.path).get("last")
 
     def last_reading_age(self):
         """Seconds since any run last recorded a usage reading, or None."""

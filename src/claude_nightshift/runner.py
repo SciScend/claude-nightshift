@@ -62,6 +62,7 @@ class Outcome(enum.IntEnum):
     RUN_BUDGET = 4  # this run's window budget is spent, task unfinished
     USAGE_UNKNOWN = 5  # weekly usage could not be read, so no session was started
     WEEK_ENDED = 6  # --week-of: the weekly limit reset, the new week is not this run's
+    TASK_BUDGET = 7  # --task-budget spent this week; the ledger says when to retry
     INTERRUPTED = 130  # stopped by the user
 
 
@@ -71,6 +72,8 @@ def _stopped_outcome():
         return Outcome.WEEKLY_LIMIT
     if control.stop_kind() == "run_budget":
         return Outcome.RUN_BUDGET
+    if control.stop_kind() == "task_budget":
+        return Outcome.TASK_BUDGET
     return Outcome.INTERRUPTED
 
 
@@ -116,7 +119,9 @@ def spend_watch_thread(budget, interval) -> None:
     """
     ledger = budget.ledger
     while not control.interruptible_sleep(interval):
-        if control.get_current_process() is None or budget.spend_cap is None:
+        budget.reload_limits()
+        if control.get_current_process() is None or (
+                budget.spend_cap is None and budget.task_budget is None):
             continue
         age = ledger.last_reading_age()
         if age is None or age >= interval:
@@ -124,13 +129,19 @@ def spend_watch_thread(budget, interval) -> None:
         else:
             # Pick up what the other runs' readings attributed to this one.
             ledger.refresh()
-        if ledger.spent >= budget.spend_cap:
+        if budget.spend_cap is not None and ledger.spent >= budget.spend_cap:
             reason = (
                 f"this run spent {ledger.spent:.1f}% of the weekly pool, its "
                 f"budget is {budget.spend_cap:.1f}%"
             )
             logger.warning(f"[spend] {reason} - stopping Claude")
             control.set_stop(reason, kind="run_budget")
+            control.terminate_process(control.get_current_process())
+            break
+        reason = budget.session_refusal()
+        if reason:
+            logger.warning(f"[budget] {reason} - stopping Claude")
+            control.set_stop(reason, kind="task_budget")
             control.terminate_process(control.get_current_process())
             break
 
@@ -337,6 +348,18 @@ def run(
                     f"The usage endpoint stayed unavailable for "
                     f"{RATE_LIMIT_PATIENCE / 60:.0f} minutes"
                 )
+        if not allowed and budget.stop_kind == "wait_reserve":
+            # The part of the week kept for the user shrinks as time goes by.
+            wait_seconds = budget.wait_seconds or FALLBACK_WAIT_SECONDS
+            logger.warning(
+                f"Not starting another session yet: {reason}. Looking again at "
+                f"{fmt_epoch(time.time() + wait_seconds)}."
+            )
+            if control.interruptible_sleep(wait_seconds):
+                logger.info(f"Stopped during wait: {control.stop_reason()}")
+                return _stopped_outcome()
+            cached_usage = None
+            continue
         if not allowed and budget.stop_kind == "wait_week":
             # --next-threshold: this week's share is spent, the next week's is
             # still to come. Wait for the weekly reset like for a 5-hour one.
@@ -362,6 +385,8 @@ def run(
                 return Outcome.WEEKLY_LIMIT
             if budget.stop_kind == "week_ended":
                 return Outcome.WEEK_ENDED
+            if budget.stop_kind == "task_budget":
+                return Outcome.TASK_BUDGET
             if usage is None:
                 return Outcome.USAGE_UNKNOWN
             return Outcome.FAILED
