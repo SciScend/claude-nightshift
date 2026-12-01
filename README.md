@@ -3,7 +3,7 @@
 **Run a Claude Code task autonomously for hours — across every 5-hour limit — without blowing your weekly budget.**
 
 [![CI](https://github.com/SciScend/claude-nightshift/actions/workflows/ci.yml/badge.svg)](https://github.com/SciScend/claude-nightshift/actions/workflows/ci.yml)
-![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)
+![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 Claude Code on a Pro or Max plan has two limits: a **5-hour session window** that
@@ -31,7 +31,7 @@ uv tool install git+https://github.com/SciScend/claude-nightshift   # recommende
 pipx install git+https://github.com/SciScend/claude-nightshift
 ```
 
-Requires Python 3.9+ and the [Claude Code](https://claude.com/claude-code) CLI on
+Requires Python 3.10+ and the [Claude Code](https://claude.com/claude-code) CLI on
 your `PATH`, already authenticated on a Pro or Max plan.
 
 From a checkout:

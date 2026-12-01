@@ -8,7 +8,7 @@ dynamic = ["version"]
 description = "Run Claude Code tasks autonomously across 5-hour usage limits, on a weekly budget you control."
 readme = "README.md"
 license = { text = "MIT" }
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 authors = [{ name = "Iva Popova", email = "iva.e.popova@gmail.com" }]
 keywords = [
     "claude",
@@ -27,7 +27,6 @@ classifiers = [
     "Operating System :: MacOS",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -89,7 +88,7 @@ exclude_lines = [
 
 [tool.ruff]
 line-length = 92
-target-version = "py39"
+target-version = "py310"
 src = ["src", "tests"]
 
 [tool.ruff.lint]
