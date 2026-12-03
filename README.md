@@ -248,6 +248,12 @@ wait. Everything else is read out of the stream.
 > rather than guess (pass `--allow-unknown-usage` to run anyway). A usage
 > endpoint that answers HTTP 429, or cannot be reached, is waited out for up to an hour first. The 5-hour
 > wait falls back to the reset time in Claude's limit message.
+>
+> The endpoint uses the OAuth token Claude Code keeps in `~/.claude/.credentials.json`,
+> and only Claude Code refreshes it. After hours with no session running (a long wait for a
+> reset) the token has expired, and the endpoint answers 401 or 429. nightshift then makes one
+> tiny `claude -p` call with the smallest model (at most one every 10 minutes), which refreshes
+> the token, and asks again.
 
 ---
 

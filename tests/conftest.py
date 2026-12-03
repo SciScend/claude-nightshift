@@ -13,6 +13,10 @@ def isolated_state(tmp_path, monkeypatch):
     monkeypatch.setenv(LEDGER_PATH_ENV, str(tmp_path / "nightshift-ledger.json"))
     monkeypatch.setattr(usage, "_rate_limited_retry_after", None)
     monkeypatch.setattr(usage, "_usage_unreachable", False)
+    # Never the real credentials, and never a real claude call to refresh them.
+    monkeypatch.setattr(usage, "CREDENTIALS_PATH", str(tmp_path / "credentials.json"))
+    monkeypatch.setattr(usage, "_last_refresh_at", 0.0)
+    monkeypatch.setattr(usage, "TOKEN_REFRESH_COMMAND", ["false"])
     control.reset()
     status.set_status_file(None)
     yield path

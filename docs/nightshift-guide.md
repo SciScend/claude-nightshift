@@ -322,7 +322,7 @@ enforced — always the *lower* of your threshold and the auto allowance.
 | `another window would reach ~X%, past the ceiling Y%` | `--no-overshoot` declined to start a window that wouldn't fit. |
 | `5-hour window is X% spent … Waiting for it to reset` | Not a stop — a wait. The next window is worth more than the minutes left in this one. |
 | `... at or above the threshold Y%; waiting for the weekly reset` | Not a stop either: `--next-threshold` lets the run go on in the next week, up to its own limit. |
-| `the usage endpoint is rate limited (HTTP 429)` or `could not be reached (network). Asking again in ~N minutes` | Not a stop: the endpoint is busy or the network is down. The gate waits 5, 10, 15, 15 ... minutes (longer if the endpoint's `Retry-After` says so) and gives up after an hour. |
+| `the usage endpoint is rate limited (HTTP 429)` or `could not be reached (network). Asking again in ~N minutes` | Not a stop: the endpoint is busy or the network is down. The gate waits 5, 10, 15, 15 ... minutes (up to 15 if the endpoint's `Retry-After` asks for longer) and gives up after an hour. An expired access token gets 429 too: nightshift refreshes it first with one tiny `claude -p` call. |
 | `... would reach the X% kept for you ... Looking again at <time>` | Not a stop: `--reserve` keeps part of the week for you, and that part shrinks as the week goes by. |
 | `this task spent X% of the week, its budget is Y%; try again at <time>` | `--task-budget` is spent (exit `7`). |
 | `5-hour window limit reached. Resuming at <time>` | Not a stop: `--window-threshold` leaves the rest of the window for you; the session goes on after the reset. |

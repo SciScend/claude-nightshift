@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- An expired OAuth access token no longer blocks the usage gate for hours.
+  Only Claude Code refreshes the token, so after a long wait with no session
+  it expires and the usage endpoint answers 401 or 429. nightshift now
+  refreshes it with one tiny `claude -p` call (smallest model, no tools, at
+  most once every 10 minutes) before asking, and after a 401.
+- A `Retry-After` from a rate-limited usage endpoint is honoured only up to
+  15 minutes, so a run does not sleep most of an hour on an endpoint that is
+  already answering again.
 - Distinct exit codes, so a wrapper can tell why a run stopped: `0` completed,
   `1` failed, `2` usage error, `3` weekly limit (`--threshold`) reached, `4` run
   budget (`-w N` / `-w auto`) spent with the task unfinished, `130`

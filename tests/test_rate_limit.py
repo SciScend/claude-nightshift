@@ -133,8 +133,9 @@ def test_waits_grow_to_a_ceiling_and_end_with_the_patience():
     assert sum(steps) == RATE_LIMIT_PATIENCE
 
 
-def test_a_longer_retry_after_is_honoured_within_the_patience():
-    assert rate_limit_wait(0, 0, 1200) == 1200
+def test_a_longer_retry_after_is_honoured_up_to_the_ceiling():
+    assert rate_limit_wait(0, 0, 600) == 600
+    assert rate_limit_wait(0, 0, 2820) == RATE_LIMIT_MAX_STEP
     assert rate_limit_wait(RATE_LIMIT_PATIENCE - 60, 5, 1200) == 60
 
 

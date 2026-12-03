@@ -220,12 +220,15 @@ def rate_limit_wait(waited, waits, retry_after):
     waits; ``retry_after`` is what the endpoint asked for (0 if nothing).
     A 429 is the endpoint being busy, not a sign that the budget is spent, so
     it should not end a run that has hours of work ahead of it.
+    A ``Retry-After`` longer than ``RATE_LIMIT_MAX_STEP`` is cut to it: the
+    endpoint has asked for most of an hour and answered well before that,
+    and one request every 15 minutes is no load on it.
     """
     left = RATE_LIMIT_PATIENCE - waited
     if left <= 0:
         return None
     step = min(RATE_LIMIT_MAX_STEP, RATE_LIMIT_STEP * (waits + 1))
-    return min(left, max(step, retry_after or 0))
+    return min(left, max(step, min(retry_after or 0, RATE_LIMIT_MAX_STEP)))
 
 
 def window_ready(usage, min_left, limit=100.0):

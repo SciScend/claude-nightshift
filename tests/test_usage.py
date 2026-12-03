@@ -90,3 +90,76 @@ def test_fetch_usage_gives_up_with_none(monkeypatch):
     monkeypatch.setattr(usage_mod, "fetch_usage_cclimits", failing)
     monkeypatch.setattr(usage_mod, "interruptible_sleep", lambda _s: False)
     assert usage_mod.fetch_usage(attempts=2) is None
+
+
+# The access token: only Claude Code refreshes it, nightshift asks it to.
+
+
+def _write_token(path, expires_in):
+    import json as _json
+    import time as _time
+
+    path.write_text(_json.dumps({"claudeAiOauth": {
+        "accessToken": "t", "expiresAt": int((_time.time() + expires_in) * 1000)}}))
+
+
+def _fake_refresh(monkeypatch, path, calls, expires_in=8 * 3600):
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        _write_token(path, expires_in)
+    monkeypatch.setattr(usage_mod.subprocess, "run", run)
+
+
+def test_token_expired_reads_the_credentials(tmp_path, monkeypatch):
+    path = tmp_path / "credentials.json"
+    monkeypatch.setattr(usage_mod, "CREDENTIALS_PATH", str(path))
+    assert not usage_mod.token_expired()  # no file: cannot tell
+    _write_token(path, -60)
+    assert usage_mod.token_expired()
+    _write_token(path, 3600)
+    assert not usage_mod.token_expired()
+
+
+def test_an_expired_token_is_refreshed_before_the_lookup(tmp_path, monkeypatch):
+    path = tmp_path / "credentials.json"
+    monkeypatch.setattr(usage_mod, "CREDENTIALS_PATH", str(path))
+    _write_token(path, -3600)
+    calls = []
+    _fake_refresh(monkeypatch, path, calls)
+    reading = Usage(weekly_pct=30.0, source="oauth/usage")
+    monkeypatch.setattr(usage_mod, "fetch_usage_native", lambda: reading)
+    assert usage_mod.fetch_usage() is reading
+    assert len(calls) == 1
+
+
+def test_a_401_refreshes_the_token_and_asks_again(tmp_path, monkeypatch):
+    path = tmp_path / "credentials.json"
+    monkeypatch.setattr(usage_mod, "CREDENTIALS_PATH", str(path))
+    _write_token(path, 3600)  # looks valid, but the server says no
+    calls = []
+    _fake_refresh(monkeypatch, path, calls)
+    reading = Usage(weekly_pct=30.0, source="oauth/usage")
+    answers = [urllib.error.HTTPError(usage_mod.USAGE_ENDPOINT, 401, "no", {}, None), reading]
+
+    def native():
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    monkeypatch.setattr(usage_mod, "fetch_usage_native", native)
+    monkeypatch.setattr(usage_mod, "interruptible_sleep", lambda _s: False)
+    assert usage_mod.fetch_usage() is reading
+    assert len(calls) == 1
+
+
+def test_refreshes_are_spaced_out(tmp_path, monkeypatch):
+    path = tmp_path / "credentials.json"
+    monkeypatch.setattr(usage_mod, "CREDENTIALS_PATH", str(path))
+    _write_token(path, -3600)
+    calls = []
+    monkeypatch.setattr(usage_mod.subprocess, "run", lambda cmd, **kw: calls.append(cmd))
+    assert usage_mod.refresh_token() is False  # the token stayed expired
+    assert usage_mod.refresh_token() is False  # too soon: no second call
+    assert len(calls) == 1
+    assert usage_mod.refresh_token(force=True) is False
+    assert len(calls) == 2
