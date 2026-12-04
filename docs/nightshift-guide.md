@@ -185,7 +185,9 @@ This is not an exit. Such a window counts towards `-w` (when that uses up
 use), but it is not a sample of what a full window costs. The figure comes
 in whole percent and is checked every two minutes, so a run can go a few
 percent past the limit. `--limits-file` can change the limit
-(`window_threshold`) while the run goes on.
+(`window_threshold`) while the run goes on, also while it waits for the
+reset: the file is read every 30 seconds then, and a new limit ends the wait
+at once, so the run looks again and goes on if the window is now below it.
 
 ---
 
@@ -263,7 +265,7 @@ claude-nightshift -t 95 --reserve 50 --run-id api-1 --task-key api \
 
 `--limits-file FILE` is a JSON file with any of `threshold`, `reserve`,
 `task_budget`, `use_leftover` and `window_threshold`. It is read again before
-every session and during one, so a wrapper (such as claude-backlog) can
+every session, during one and during a wait for the window limit, so a wrapper (such as claude-backlog) can
 change the limits of a run that is already going.
 
 ---

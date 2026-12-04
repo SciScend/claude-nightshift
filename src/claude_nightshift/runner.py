@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import enum
+import math
 import time
 
 from claude_nightshift import control
@@ -38,6 +39,9 @@ SKIP_PERMISSIONS_FLAG = "--dangerously-skip-permissions"
 FALLBACK_WAIT_SECONDS = 600
 # Slack added after a known reset time, so we never wake a moment too early.
 RESET_GRACE_SECONDS = 30
+# While it waits because of the 5-hour window limit: how often the limits file
+# is read again, so that a new limit takes effect without waiting the reset out.
+LIMITS_CHECK_SECONDS = 30
 # Consecutive pre-session waits before giving up on the 5-hour gate and running
 # anyway. Bounds the loop if a usage source is stuck reporting a spent window.
 MAX_WINDOW_DEFERRALS = 3
@@ -75,6 +79,25 @@ def _stopped_outcome():
     if control.stop_kind() == "task_budget":
         return Outcome.TASK_BUDGET
     return Outcome.INTERRUPTED
+
+
+def _window_limit_wait(budget, seconds):
+    """Sleep out a wait that the 5-hour window limit set. ``"stop"`` if a
+    stop was requested, ``"limits"`` if ``--limits-file`` changed the window
+    limit meanwhile (the caller looks again at once), None when the time is up."""
+    chunks = 1
+    if budget.limits_file:
+        chunks = max(1, math.ceil(seconds / LIMITS_CHECK_SECONDS))
+    limit = budget.window_threshold
+    for _ in range(chunks):
+        if control.interruptible_sleep(seconds / chunks):
+            return "stop"
+        budget.reload_limits()
+        if budget.window_threshold != limit:
+            logger.info(f"The window limit is now {budget.window_threshold:g}%; "
+                        f"looking again instead of waiting for the reset")
+            return "limits"
+    return None
 
 
 def watchdog_thread(threshold, interval) -> None:
@@ -446,9 +469,12 @@ def run(
                 f"(~{wait_seconds / 60:.1f} minutes) rather than spending a "
                 f"window on it."
             )
-            if control.interruptible_sleep(wait_seconds):
+            woke = _window_limit_wait(budget, wait_seconds)
+            if woke == "stop":
                 logger.info(f"Stopped during wait: {control.stop_reason()}")
                 return _stopped_outcome()
+            if woke == "limits":
+                deferrals -= 1  # not waited out: does not count
             cached_usage = None  # stale after the wait; force a fresh reading
             continue
         else:
@@ -506,7 +532,7 @@ def run(
                 f"5-hour window limit reached. Resuming at {fmt_epoch(target)} "
                 f"(~{wait_seconds / 60:.1f} minutes)."
             )
-            if control.interruptible_sleep(wait_seconds):
+            if _window_limit_wait(budget, wait_seconds) == "stop":
                 logger.info(f"Stopped during wait: {control.stop_reason()}")
                 return _stopped_outcome()
             cached_usage = None

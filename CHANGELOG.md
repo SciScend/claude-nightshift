@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A new `window_threshold` in `--limits-file` ends a wait for the window
+  limit at once: the file is read every 30 seconds during that wait, and the
+  run looks again instead of sleeping until the 5-hour reset.
+
 - An expired OAuth access token no longer blocks the usage gate for hours.
   Only Claude Code refreshes the token, so after a long wait with no session
   it expires and the usage endpoint answers 401 or 429. nightshift now

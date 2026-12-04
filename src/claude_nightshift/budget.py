@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import threading
 import time
 
 from claude_nightshift import share
@@ -225,6 +226,8 @@ class Budget:
         self.use_leftover = bool(use_leftover)
         self.limits_file = limits_file
         self._limits_mtime = None
+        # The runner and the spend watcher both read the limits file.
+        self._limits_lock = threading.Lock()
         self.clock = clock
         self.shares = None  # the last share.Shares the gate computed
         self._resets = None  # the weekly reset of the last reading
@@ -494,6 +497,10 @@ class Budget:
         ``window_threshold``)."""
         if not self.limits_file:
             return
+        with self._limits_lock:
+            self._reload_limits()
+
+    def _reload_limits(self) -> None:
         try:
             mtime = os.stat(self.limits_file).st_mtime
             if mtime == self._limits_mtime:

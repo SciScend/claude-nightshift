@@ -207,8 +207,9 @@ window counts towards `-w`. With 50, a window costs about half of the week
 that a full one does.
 
 `--limits-file FILE` (JSON with any of `threshold`, `reserve`, `task_budget`,
-`use_leftover`, `window_threshold`) is read again before every session and
-during one, so a wrapper can change the limits of a run that is already
+`use_leftover`, `window_threshold`) is read again before every session,
+during one and during a wait for the window limit (a new `window_threshold`
+ends that wait at once), so a wrapper can change the limits of a run that is already
 going.
 
 ---

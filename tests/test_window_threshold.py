@@ -1,6 +1,7 @@
 """--window-threshold: work in a 5-hour window only below a share of it."""
 
 import json
+import os
 import time
 
 import pytest
@@ -162,6 +163,81 @@ def test_a_window_stopped_at_the_limit_counts_for_max_windows(monkeypatch):
     budget = Budget(95, max_windows=1, window_threshold=50)
     assert run(["claude", "-p", "x"], budget, max_retries=10) == Outcome.RUN_BUDGET
     assert sleeps == [], "no wait for a window the run may not use"
+
+
+def limits(path, value):
+    path.write_text(json.dumps({"window_threshold": value}))
+    stamp = time.time() + value  # a new mtime each time
+    os.utime(path, (stamp, stamp))
+
+
+def test_a_higher_window_limit_ends_the_wait_after_a_stop(monkeypatch, tmp_path):
+    path = tmp_path / "limits.json"
+    limits(path, 50)
+    sleeps, commands = [], []
+
+    def fake_sleep(secs):
+        sleeps.append(secs)
+        if len(sleeps) == 2:
+            limits(path, 80)  # the board raised the limit during the wait
+        return False
+
+    monkeypatch.setattr(control, "interruptible_sleep", fake_sleep)
+    readings = iter([usage(five=10.0)])
+    monkeypatch.setattr(runner, "fetch_usage",
+                        lambda *a, **k: next(readings, usage(five=60.0)))
+    turns = iter([session(five=60.0), session(duration=600, success=True)])
+
+    def fake_run_session(cmd, structured=True, ledger=None):
+        commands.append(cmd)
+        s = next(turns)
+        if s.returncode != 0:
+            control.set_stop("the window limit", kind="window_limit")
+        return s
+
+    monkeypatch.setattr(runner, "run_session", fake_run_session)
+    budget = Budget(95, limits_file=str(path))
+    budget.reload_limits()
+    assert run(["claude", "-p", "x"], budget, max_retries=10) == Outcome.COMPLETED
+    assert len(sleeps) == 2, "it goes on at once, not after the reset"
+    assert sleeps[0] == pytest.approx(runner.LIMITS_CHECK_SECONDS, abs=1)
+    assert "--resume" in commands[1]
+
+
+def test_a_new_window_limit_ends_the_wait_before_a_session(monkeypatch, tmp_path):
+    path = tmp_path / "limits.json"
+    limits(path, 50)
+    sleeps, commands = [], []
+
+    def fake_sleep(secs):
+        sleeps.append(secs)
+        if len(sleeps) == 1:
+            limits(path, 40)  # lower still: it waits again
+        if len(sleeps) == 3:
+            limits(path, 80)
+        return False
+
+    monkeypatch.setattr(control, "interruptible_sleep", fake_sleep)
+    monkeypatch.setattr(runner, "fetch_usage", lambda *a, **k: usage(five=60.0))
+
+    def fake_run_session(cmd, structured=True, ledger=None):
+        commands.append(cmd)
+        return session(duration=600, success=True)
+
+    monkeypatch.setattr(runner, "run_session", fake_run_session)
+    budget = Budget(95, limits_file=str(path))
+    budget.reload_limits()
+    assert run(["claude", "-p", "x"], budget, max_retries=10) == Outcome.COMPLETED
+    assert len(sleeps) == 3
+    assert len(commands) == 1
+
+
+def test_without_a_limits_file_the_wait_is_one_sleep(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(control, "interruptible_sleep",
+                        lambda secs: sleeps.append(secs) or False)
+    assert runner._window_limit_wait(Budget(95, window_threshold=50), 3600) is None
+    assert sleeps == [3600]
 
 
 # The CLI
