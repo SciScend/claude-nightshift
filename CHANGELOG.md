@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `--resume-session ID` starts a run by continuing the Claude session ID
+  (`claude --resume ID -p continue`) instead of starting the task afresh, so
+  a later run goes on with the same conversation and its sub-agents. If the
+  resume fails at once (the session no longer exists), the run logs it and
+  starts the task afresh. `--session-file FILE` writes the id of the run's
+  session to FILE as soon as it is known, whatever the exit code.
+- The startup banner writes `x` instead of a multiplication sign.
+
 - A new `window_threshold` in `--limits-file` ends a wait for the window
   limit at once: the file is read every 30 seconds during that wait, and the
   run looks again instead of sleeping until the 5-hour reset.

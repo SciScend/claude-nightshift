@@ -596,7 +596,7 @@ claude-nightshift <span class="flg">-t</span> 100 <span class="flg">--week-of</s
   Max retries   : 10
   Compress after: 3 resumes
   Auto budget   : 17.3% of the weekly pool (78.0% left, 20h horizon of 90h to reset)
-  Window budget : 2 × 5h window(s) at ~6.4%/window (measured)
+  Window budget : 2 x 5h window(s) at ~6.4%/window (measured)
   Run ceiling   : stop before 7-day usage reaches 39.3%
 Gate open: 7-day usage 22.0%, run ceiling 39.3%, window 1/2</code></pre>
       <p>The first <code>Window budget</code> line is what you asked for; the second is what it worked out to once real usage was read. <code>Run ceiling</code> is the number actually enforced — always the <em>lower</em> of your threshold and the auto allowance.</p>
@@ -693,6 +693,14 @@ Gate open: 7-day usage 22.0%, run ceiling 39.3%, window 1/2</code></pre>
       <pre><code>claude-nightshift <span class="flg">--compress-after</span> 2 <span class="cmt">"very large refactor"</span></code></pre>
       <p class="note">Commit <code>.nightshift-status.md</code> or add it to <code>.gitignore</code>. It's the handoff between sessions and gets rewritten constantly.</p>
 
+      <h3>Continuing a session in the next run</h3>
+      <p>A run that stops before the task is done (a window budget, a task budget, a pause) can hand its conversation to the next run:</p>
+      <pre><code>claude-nightshift <span class="flg">-w</span> 1 <span class="flg">--session-file</span> task.session <span class="flg">-f</span> task.md
+claude-nightshift <span class="flg">-w</span> 1 <span class="flg">--session-file</span> task.session \
+  <span class="flg">--resume-session</span> "$(cat task.session)" <span class="flg">-f</span> task.md</code></pre>
+      <p><code>--session-file PATH</code> writes the id of the run's Claude session to PATH (just the id, one line) as soon as it appears in the stream, so it is there whatever the exit code. <code>--resume-session ID</code> makes the first session continue that session (<code>claude --resume ID -p continue</code>, plus the status-file instruction) instead of starting with the task prompt; sub-agents that the earlier session started can then still be continued with SendMessage. The task, if given, is still the original task of a compressed resume, and <code>--compress-after</code> counts from 0 in every run.</p>
+      <p>If the resume fails at once - claude exits with an error before any answer, as it does for a session that no longer exists - the run logs <code>Could not resume session ID ...; starting the task afresh instead</code> and starts the task with its prompt. Without a task it exits 1. A usage limit or a network error on the resume is handled as on any resume: wait or retry, then resume the same session.</p>
+
       <h3>Model and effort</h3>
       <pre><code>claude-nightshift <span class="flg">-m</span> opus <span class="flg">-e</span> medium <span class="cmt">"long refactor"</span></code></pre>
       <p><code>-e/--effort</code> takes <code>low|medium|high|xhigh|max</code>. Lower effort spends fewer thinking tokens, so more work fits inside one 5-hour window — often a better trade than a bigger budget.</p>
@@ -743,6 +751,8 @@ Gate open: 7-day usage 22.0%, run ceiling 39.3%, window 1/2</code></pre>
             <tr><td><code>-l, --log</code> / <code>--log-file</code></td><td>off</td><td>Log to <code>nightshift_*.log</code>, or a named file.</td></tr>
             <tr><td><code>--status-file</code></td><td><code>.nightshift-status.md</code></td><td>Where the progress summary between sessions goes.</td></tr>
             <tr><td><code>--resume</code></td><td>off</td><td>Resume the last Claude session.</td></tr>
+            <tr><td><code>--resume-session ID</code></td><td>-</td><td>Start by continuing Claude session ID; if that fails at once, start the task afresh.</td></tr>
+            <tr><td><code>--session-file FILE</code></td><td>-</td><td>Write the id of the run's Claude session to FILE as soon as it is known.</td></tr>
             <tr><td><code>--usage-json</code></td><td>off</td><td>Print current usage (and the shares, with <code>--reserve</code>) as JSON, then exit.</td></tr>
             <tr><td><code>--runs-json</code></td><td>off</td><td>Print the runs in the ledger as JSON, then exit.</td></tr>
             <tr><td><code>--dry-run</code></td><td>off</td><td>Print the command that would run, then exit.</td></tr>

@@ -227,6 +227,23 @@ between sessions and is rewritten constantly. `--status-file PATH` puts it
 somewhere else, for example outside the repository, or one file per task when
 several tasks share a folder.
 
+A later run can go on with the same conversation. `--session-file PATH` writes
+the id of the run's Claude session to PATH (just the id, one line) as soon as
+it is known, so it is there whatever the exit code. `--resume-session ID` makes
+the first session of the next run continue that session (`claude --resume ID
+-p continue`) instead of starting the task afresh, so sub-agents the earlier
+session started can still be continued with SendMessage. If the resume fails
+at once (the session no longer exists: claude exits with an error before any
+answer), the run says so in the log and starts the task afresh. The task, if
+given, is still used for compressed resumes, and `--compress-after` counts from
+0 again in every run.
+
+```bash
+claude-nightshift -w 1 --session-file task.session -f task.md
+claude-nightshift -w 1 --session-file task.session \
+  --resume-session "$(cat task.session)" -f task.md
+```
+
 ---
 
 ## Where the numbers come from

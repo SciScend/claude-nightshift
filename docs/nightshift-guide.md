@@ -305,7 +305,7 @@ Starting claude-nightshift
   Max retries   : 10
   Compress after: 3 resumes
   Auto budget   : 17.3% of the weekly pool (78.0% left, 20h horizon of 90h to reset)
-  Window budget : 2 × 5h window(s) at ~6.4%/window (measured)
+  Window budget : 2 x 5h window(s) at ~6.4%/window (measured)
   Run ceiling   : stop before 7-day usage reaches 39.3%
 Gate open: 7-day usage 22.0%, run ceiling 39.3%, window 1/2
 ```
@@ -364,6 +364,32 @@ claude-nightshift --compress-after 2 "very large refactor"
 Commit `.nightshift-status.md` or add it to `.gitignore`; it is the handoff
 between sessions and is rewritten constantly.
 
+### Continuing a session in the next run
+
+A run that stops before the task is done (a window budget, a task budget, a
+pause) can hand its conversation to the next run:
+
+```bash
+claude-nightshift -w 1 --session-file task.session -f task.md
+claude-nightshift -w 1 --session-file task.session \
+  --resume-session "$(cat task.session)" -f task.md
+```
+
+`--session-file PATH` writes the id of the run's Claude session to PATH (just
+the id, one line) as soon as it appears in the stream, so it is there whatever
+the exit code. `--resume-session ID` makes the first session continue that
+session (`claude --resume ID -p continue`, plus the status-file instruction)
+instead of starting with the task prompt; sub-agents that the earlier session
+started can then still be continued with SendMessage. The task, if given, is
+still the original task of a compressed resume, and `--compress-after` counts
+from 0 in every run.
+
+If the resume fails at once - claude exits with an error before any answer, as
+it does for a session that no longer exists - the run logs `Could not resume
+session ID ...; starting the task afresh instead` and starts the task with its
+prompt. Without a task it exits 1. A usage limit or a network error on the
+resume is handled as on any resume: wait or retry, then resume the same session.
+
 ### Model and effort
 
 ```bash
@@ -418,6 +444,8 @@ Everything after `--` is passed to `claude` verbatim; nightshift only adds
 | `--limits-file FILE` | - | JSON with limits that are read again before and during sessions. |
 | `-r, --max-retries` | 10 | Resume attempts across limits and turn caps. |
 | `--resume` | off | Resume the last Claude session. |
+| `--resume-session ID` | - | Start by continuing Claude session ID; if that fails at once, start the task afresh. |
+| `--session-file FILE` | - | Write the id of the run's Claude session to FILE as soon as it is known. |
 | `--status-file FILE` | `.nightshift-status.md` | Where the progress summary between sessions goes. |
 | `--usage-json` | off | Print the current usage (and the shares, with `--reserve`) as JSON, then exit. |
 | `--runs-json` | off | Print the runs in the ledger as JSON, then exit. |
