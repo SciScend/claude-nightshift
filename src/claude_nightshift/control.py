@@ -14,15 +14,15 @@ import threading
 import time
 
 __all__ = [
-    "set_current_process",
+    "clear_stop",
     "get_current_process",
+    "interruptible_sleep",
+    "reset",
+    "set_current_process",
     "set_stop",
     "should_stop",
-    "stop_reason",
     "stop_kind",
-    "reset",
-    "clear_stop",
-    "interruptible_sleep",
+    "stop_reason",
     "terminate_process",
 ]
 

@@ -35,11 +35,11 @@ from claude_nightshift.timeutil import fmt_epoch, parse_duration
 from claude_nightshift.usage import fetch_usage
 
 __all__ = [
-    "build_parser",
     "build_claude_command",
+    "build_parser",
     "load_task_file",
-    "usage_as_json",
     "main",
+    "usage_as_json",
 ]
 
 logger = get_logger(__name__)
@@ -336,12 +336,12 @@ def build_claude_command(args, base_flags, structured):
         return cmd
 
     if args.resume:
-        return ["claude"] + list(base_flags) + ["-c", "-p", "continue"]
+        return ["claude", *base_flags, "-c", "-p", "continue"]
 
     if not args.task:
         return None
 
-    return ["claude"] + list(base_flags) + ["-p", args.task]
+    return ["claude", *base_flags, "-p", args.task]
 
 
 def resolve_log_path(args):
@@ -385,7 +385,7 @@ def log_banner(args, budget, claude_cmd) -> None:
     if args.max_windows == "auto":
         logger.info(f"  Window budget : auto, over a {args.horizon / 3600:.0f}h horizon")
     elif args.max_windows:
-        logger.info(f"  Window budget : {args.max_windows} × 5h window(s)")
+        logger.info(f"  Window budget : {args.max_windows} x 5h window(s)")
     if budget.predictive:
         estimate = "measured" if budget.cost_is_measured else "estimated, no samples yet"
         logger.info(

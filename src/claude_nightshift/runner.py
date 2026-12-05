@@ -21,15 +21,15 @@ from claude_nightshift.usage import fetch_usage, rate_limited_retry_after, usage
 
 __all__ = [
     "Outcome",
-    "weekly_gate",
-    "rate_limit_wait",
-    "window_ready",
-    "resolve_wait_target",
     "build_resume_command",
     "build_session_resume_command",
-    "watchdog_thread",
-    "spend_watch_thread",
+    "rate_limit_wait",
+    "resolve_wait_target",
     "run",
+    "spend_watch_thread",
+    "watchdog_thread",
+    "weekly_gate",
+    "window_ready",
 ]
 
 logger = get_logger(__name__)
@@ -326,7 +326,7 @@ def build_resume_command(retries, compress_after, session_id, original_task, bas
         cmd = build_session_resume_command(session_id, base_flags)
         return cmd, f"full context (--resume {session_id[:8]})"
 
-    cmd = ["claude", SKIP_PERMISSIONS_FLAG] + list(base_flags)
+    cmd = ["claude", SKIP_PERMISSIONS_FLAG, *base_flags]
 
     if retries < compress_after:
         # No session id captured; fall back to "most recent in this directory".

@@ -13,23 +13,23 @@ from claude_nightshift.logsetup import get_logger
 from claude_nightshift.timeutil import fmt_epoch
 
 __all__ = [
-    "Budget",
-    "FIVE_HOURS",
-    "WEEK",
     "DEFAULT_MIN_WINDOW_LEFT",
+    "DEFAULT_WINDOW_COST",
+    "FIVE_HOURS",
+    "MAX_COST_SAMPLES",
     "MAX_START_UTIL_FOR_SAMPLE",
     "MIN_WINDOW_SECONDS",
-    "DEFAULT_WINDOW_COST",
-    "MAX_COST_SAMPLES",
-    "state_path",
+    "WEEK",
+    "Budget",
     "load_cost_samples",
-    "save_cost_samples",
     "max_windows_arg",
-    "spend_arg",
-    "week_of_arg",
-    "threshold_arg",
-    "window_threshold_arg",
     "median",
+    "save_cost_samples",
+    "spend_arg",
+    "state_path",
+    "threshold_arg",
+    "week_of_arg",
+    "window_threshold_arg",
 ]
 
 logger = get_logger(__name__)
@@ -322,7 +322,7 @@ class Budget:
             f"to reset)"
         )
         logger.info(
-            f"  Window budget : {self.max_windows} × 5h window(s) at "
+            f"  Window budget : {self.max_windows} x 5h window(s) at "
             f"~{self.window_cost:.1f}%/window ({estimate})"
         )
         logger.info(

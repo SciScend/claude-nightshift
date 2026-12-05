@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import sys
 
-__all__ = ["get_logger", "setup_logging", "log_output", "close_log_file"]
+__all__ = ["close_log_file", "get_logger", "log_output", "setup_logging"]
 
 _PACKAGE_LOGGER = "claude_nightshift"
 
@@ -35,7 +35,7 @@ def setup_logging(log_path=None, level=logging.INFO) -> None:
 
     if log_path:
         close_log_file()
-        _log_file = open(log_path, "a", buffering=1)  # line-buffered
+        _log_file = open(log_path, "a", buffering=1)  # noqa: SIM115 - open for the run, line-buffered
         file_handler = logging.StreamHandler(_log_file)
         file_handler.setFormatter(fmt)
         logger.addHandler(file_handler)

@@ -30,18 +30,18 @@ from claude_nightshift.logsetup import get_logger
 from claude_nightshift.timeutil import fmt_epoch, parse_iso_epoch
 
 __all__ = [
-    "Usage",
     "CREDENTIALS_PATH",
     "USAGE_ENDPOINT",
-    "fetch_usage",
-    "rate_limited_retry_after",
-    "usage_unreachable",
-    "fetch_usage_native",
-    "fetch_usage_cclimits",
-    "parse_7day_usage",
+    "Usage",
     "cclimits_command",
-    "token_expired",
+    "fetch_usage",
+    "fetch_usage_cclimits",
+    "fetch_usage_native",
+    "parse_7day_usage",
+    "rate_limited_retry_after",
     "refresh_token",
+    "token_expired",
+    "usage_unreachable",
 ]
 
 logger = get_logger(__name__)
@@ -277,7 +277,7 @@ def fetch_usage_cclimits(timeout=60):
     base = cclimits_command()
 
     result = subprocess.run(
-        base + ["--claude", "--json"], capture_output=True, text=True, timeout=timeout
+        [*base, "--claude", "--json"], capture_output=True, text=True, timeout=timeout
     )
     _raise_if_rate_limited(result.stdout + result.stderr)
 
@@ -289,7 +289,7 @@ def fetch_usage_cclimits(timeout=60):
         pass  # not JSON — old cclimits, fall through to text scraping
 
     result = subprocess.run(
-        base + ["--claude"], capture_output=True, text=True, timeout=timeout
+        [*base, "--claude"], capture_output=True, text=True, timeout=timeout
     )
     output = result.stdout + result.stderr
     _raise_if_rate_limited(output)
@@ -337,14 +337,14 @@ def fetch_usage(attempts=3):
         except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
             last_error = f"usage endpoint error: {e}"
             unreachable = True
-        except Exception as e:  # noqa: BLE001 - any failure falls through to cclimits
+        except Exception as e:  # any failure falls through to cclimits
             last_error = f"usage endpoint error: {e}"
 
         try:
             usage = fetch_usage_cclimits()
             if usage:
                 return usage
-        except Exception as e:  # noqa: BLE001 - report and retry
+        except Exception as e:  # report and retry
             detail = f"cclimits error: {e}"
             last_error = f"{last_error}; {detail}" if last_error else detail
 
