@@ -139,7 +139,11 @@ def test_a_401_refreshes_the_token_and_asks_again(tmp_path, monkeypatch):
     calls = []
     _fake_refresh(monkeypatch, path, calls)
     reading = Usage(weekly_pct=30.0, source="oauth/usage")
-    answers = [urllib.error.HTTPError(usage_mod.USAGE_ENDPOINT, 401, "no", {}, None), reading]
+    # With a body of its own and closed at the end: an HTTPError left to the
+    # garbage collector warns.
+    error = urllib.error.HTTPError(usage_mod.USAGE_ENDPOINT, 401, "no", {},
+                                   io.BytesIO(b""))
+    answers = [error, reading]
 
     def native():
         answer = answers.pop(0)
@@ -148,7 +152,10 @@ def test_a_401_refreshes_the_token_and_asks_again(tmp_path, monkeypatch):
         return answer
     monkeypatch.setattr(usage_mod, "fetch_usage_native", native)
     monkeypatch.setattr(usage_mod, "interruptible_sleep", lambda _s: False)
-    assert usage_mod.fetch_usage() is reading
+    try:
+        assert usage_mod.fetch_usage() is reading
+    finally:
+        error.close()
     assert len(calls) == 1
 
 
