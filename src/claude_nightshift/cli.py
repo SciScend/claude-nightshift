@@ -24,10 +24,12 @@ from claude_nightshift.logsetup import get_logger, setup_logging
 from claude_nightshift.runner import (
     SKIP_PERMISSIONS_FLAG,
     Outcome,
+    build_session_resume_command,
     run,
     spend_watch_thread,
     watchdog_thread,
 )
+from claude_nightshift.session import set_session_file
 from claude_nightshift.status import set_status_file
 from claude_nightshift.timeutil import fmt_epoch, parse_duration
 from claude_nightshift.usage import fetch_usage
@@ -61,6 +63,7 @@ EPILOG = """Examples:
   claude-nightshift --window-threshold 50 "leave half of each 5-hour window for me"
   claude-nightshift -t 100 --week-of now --next-threshold 50 "this week, then half of the next"
   claude-nightshift --resume
+  claude-nightshift --resume-session ID --session-file s.txt -f task.md
   claude-nightshift --usage-json
   claude-nightshift --runs-json
   claude-nightshift -- claude -p "task" --allowedTools Edit
@@ -212,6 +215,13 @@ def build_parser() -> argparse.ArgumentParser:
                              "thinking tokens, so more work fits in one 5-hour window")
     parser.add_argument("--resume", action="store_true",
                         help="Resume the last Claude session (claude -c -p continue)")
+    parser.add_argument("--resume-session", type=str, default=None, metavar="ID",
+                        help="Start by continuing the Claude session ID (claude "
+                             "--resume ID -p continue); if that fails at once, start "
+                             "the task afresh")
+    parser.add_argument("--session-file", type=str, default=None, metavar="FILE",
+                        help="Write the id of each Claude session of this run to "
+                             "FILE as soon as it is known, for --resume-session later")
     parser.add_argument("-l", "--log", action="store_true",
                         help="Log all output to nightshift_YYYYMMDD_HHMMSS.log")
     parser.add_argument("--log-file", type=str, default=None, metavar="FILE",
@@ -386,6 +396,12 @@ def log_banner(args, budget, claude_cmd) -> None:
             f"  5-hour gate   : need {args.min_window_left:.0f}% of the "
             f"window left to start"
         )
+    if args.resume_session:
+        fresh = "the task" if args.task or args.claude_raw else "nothing"
+        logger.info(f"  Resume session: {args.resume_session} (if it fails at "
+                    f"once: start {fresh} afresh)")
+    if args.session_file:
+        logger.info(f"  Session file  : {args.session_file}")
     if args.status_file:
         logger.info(f"  Status file   : {args.status_file}")
     logger.info(f"  Max retries   : {args.max_retries}")
@@ -433,8 +449,13 @@ def main(argv=None) -> int:
         parser.error("--next-threshold needs --week-of")
     if args.next_threshold is not None and args.hard_stop:
         parser.error("--next-threshold cannot be combined with --hard-stop")
+    if args.resume_session is not None and args.resume:
+        parser.error("give either --resume or --resume-session, not both")
+    if args.resume_session is not None and not args.resume_session.strip():
+        parser.error("--resume-session needs a session id")
 
     set_status_file(args.status_file)
+    set_session_file(args.session_file)
 
     if args.task_file is not None:
         if args.task is not None:
@@ -447,13 +468,16 @@ def main(argv=None) -> int:
     structured = not args.raw_output
     base_flags = build_base_flags(args, structured)
     claude_cmd = build_claude_command(args, base_flags, structured)
+    resume_cmd = None
+    if args.resume_session:
+        resume_cmd = build_session_resume_command(args.resume_session, base_flags)
 
-    if not claude_cmd:
+    if not claude_cmd and not resume_cmd:
         parser.print_help()
         return 1
 
     if args.dry_run:
-        preview = list(claude_cmd)
+        preview = list(resume_cmd or claude_cmd)
         if SKIP_PERMISSIONS_FLAG not in preview:
             preview.insert(1, SKIP_PERMISSIONS_FLAG)
         print(" ".join(preview))
@@ -483,7 +507,7 @@ def main(argv=None) -> int:
     )
     budget.reload_limits()
 
-    log_banner(args, budget, claude_cmd)
+    log_banner(args, budget, resume_cmd or claude_cmd)
 
     if args.hard_stop:
         threading.Thread(
@@ -515,6 +539,7 @@ def main(argv=None) -> int:
             usage_max_age=args.usage_max_age,
             allow_unknown=args.allow_unknown_usage,
             min_window_left=args.min_window_left,
+            resume_session=args.resume_session,
         )
     finally:
         if ledger:

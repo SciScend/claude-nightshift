@@ -19,6 +19,8 @@ __all__ = [
     "classify",
     "is_limit_message",
     "usage_from_rate_limit_event",
+    "set_session_file",
+    "record_session_id",
 ]
 
 logger = get_logger(__name__)
@@ -34,6 +36,30 @@ TRANSIENT_PATTERNS = (
 )
 
 _MAX_TURNS_RE = re.compile(r"reached max turns", re.IGNORECASE)
+
+# Where the id of the current Claude session is written (--session-file), or None.
+_session_file = None
+
+
+def set_session_file(path=None):
+    """Write each captured session id to ``path`` (``None``: write nowhere)."""
+    global _session_file
+    _session_file = path or None
+
+
+def record_session_id(session_id):
+    """Write ``session_id`` to the session file, if there is one.
+
+    Just the id on one line, so a caller can read the last session of a run
+    after it ended and continue it with ``--resume-session``.
+    """
+    if not _session_file or not session_id:
+        return
+    try:
+        with open(_session_file, "w", encoding="utf-8") as f:
+            f.write(session_id + "\n")
+    except OSError as exc:
+        logger.warning(f"Could not write the session id to {_session_file}: {exc}")
 
 
 class SessionResult:
@@ -52,6 +78,8 @@ class SessionResult:
         # report back, so the last result alone does not tell.
         self.limit_seen = False
         self.duration = 0.0  # wall-clock seconds the claude process ran
+        # Did Claude answer at all? A resume that fails at start-up does not.
+        self.assistant_seen = False
 
 
 def _render_stream_event(event):
@@ -210,6 +238,8 @@ def run_session(cmd, structured=True, ledger=None) -> SessionResult:
 
         etype = event.get("type")
         if event.get("session_id"):
+            if event["session_id"] != session.session_id:
+                record_session_id(event["session_id"])
             session.session_id = event["session_id"]
 
         if etype == "rate_limit_event":
@@ -228,6 +258,7 @@ def run_session(cmd, structured=True, ledger=None) -> SessionResult:
                 ledger.result(event)
 
         if etype == "assistant":
+            session.assistant_seen = True
             if is_limit_message(event):
                 session.limit_seen = True
             if ledger:

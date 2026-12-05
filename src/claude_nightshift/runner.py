@@ -26,6 +26,7 @@ __all__ = [
     "window_ready",
     "resolve_wait_target",
     "build_resume_command",
+    "build_session_resume_command",
     "watchdog_thread",
     "spend_watch_thread",
     "run",
@@ -312,14 +313,20 @@ def resolve_wait_target(session):
     return parsed.timestamp() if parsed else None
 
 
+def build_session_resume_command(session_id, base_flags):
+    """The command that continues the Claude session ``session_id``."""
+    return ["claude", SKIP_PERMISSIONS_FLAG, *base_flags,
+            "--resume", session_id, "-p", "continue" + status_instruction()]
+
+
 def build_resume_command(retries, compress_after, session_id, original_task, base_flags):
     """Build the command for resume attempt number ``retries``."""
-    cmd = ["claude", SKIP_PERMISSIONS_FLAG] + list(base_flags)
-
     if retries < compress_after and session_id:
         # Full context resume — continue the real conversation by id.
-        cmd.extend(["--resume", session_id, "-p", "continue" + status_instruction()])
+        cmd = build_session_resume_command(session_id, base_flags)
         return cmd, f"full context (--resume {session_id[:8]})"
+
+    cmd = ["claude", SKIP_PERMISSIONS_FLAG] + list(base_flags)
 
     if retries < compress_after:
         # No session id captured; fall back to "most recent in this directory".
@@ -348,9 +355,15 @@ def run(
     usage_max_age=120,
     allow_unknown=False,
     min_window_left=DEFAULT_MIN_WINDOW_LEFT,
+    resume_session=None,
 ):
-    """Run `command` to completion, waiting out limits. Returns an :class:`Outcome`."""
-    original_task = extract_task_from_command(command)
+    """Run `command` to completion, waiting out limits. Returns an :class:`Outcome`.
+
+    With ``resume_session`` the first session continues that Claude session
+    instead of running ``command``; ``command`` (which may then be None) is
+    the fresh start used if the resume fails at once.
+    """
+    original_task = extract_task_from_command(command) if command else None
 
     # Inject the status-file instruction so Claude writes progress before the
     # session ends; that summary is what a compressed resume is seeded with.
@@ -358,9 +371,10 @@ def run(
         command = inject_prompt(command, status_instruction())
 
     first_run = True
+    resuming = bool(resume_session)  # the next session resumes resume_session
     retries = 0
     deferrals = 0
-    session_id = None
+    session_id = resume_session
     cached_usage = None
     window_start_usage = None
     rate_limit_waited = 0.0  # time spent waiting out a rate-limited endpoint
@@ -480,7 +494,11 @@ def run(
         else:
             deferrals = 0
 
-        if first_run:
+        if resuming:
+            cmd = build_session_resume_command(resume_session, base_flags)
+            logger.info(f"Continuing the given session {resume_session}")
+            first_run = False
+        elif first_run:
             cmd = list(command)
             if SKIP_PERMISSIONS_FLAG not in cmd:
                 cmd.insert(1, SKIP_PERMISSIONS_FLAG)
@@ -501,6 +519,23 @@ def run(
         finally:
             if ledger:
                 ledger.session(False)
+        if resuming:
+            resuming = False
+            if (not session.assistant_seen and not control.should_stop()
+                    and classify(session) == "failed"):
+                # Claude gave up before answering: most likely the session no
+                # longer exists. Start the task afresh instead.
+                session_id = None
+                first_run = True
+                if not command:
+                    logger.error(f"Could not resume session {resume_session} "
+                                 f"(exit code {session.returncode}), and there "
+                                 f"is no task to start afresh with.")
+                    return Outcome.FAILED
+                logger.warning(f"Could not resume session {resume_session} "
+                               f"(exit code {session.returncode}); starting the "
+                               f"task afresh instead.")
+                continue
         if session.session_id:
             session_id = session.session_id
         if session.usage:
