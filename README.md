@@ -1,5 +1,15 @@
 # claude-nightshift
 
+> **Moved.** claude-nightshift now lives in the
+> [claude-backlog](https://github.com/SciScend/claude-backlog) repository, in
+> [`nightshift/`](https://github.com/SciScend/claude-backlog/tree/main/nightshift),
+> and is developed and released from there. This repository is archived.
+> Install the current version with:
+>
+> ```bash
+> uv tool install "git+https://github.com/SciScend/claude-backlog#subdirectory=nightshift"
+> ```
+
 **Run a Claude Code task autonomously for hours — across every 5-hour limit — without blowing your weekly budget.**
 
 [![CI](https://github.com/SciScend/claude-nightshift/actions/workflows/ci.yml/badge.svg)](https://github.com/SciScend/claude-nightshift/actions/workflows/ci.yml)
